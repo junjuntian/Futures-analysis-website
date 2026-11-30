@@ -30,7 +30,7 @@
 > **生猪改一年选人、关闭做多支路、界面摆基准对比** `DEC-084`(修订 083 三处口径)。
 > **散户反向跨品种固定名单;生猪先加维度不改规则** `DEC-085`。
 > **套利监控抢早轮写残缺快照(修)、生猪改方案 C、玻璃纯碱上线** `DEC-086`。
-> 采集时刻与会话时长 `DEC-076`。 五所齐立即计算 `DEC-259`，品种补齐后立即重算 `DEC-260`。金银榜内增减与可见净仓 `DEC-261`。中金所日行情请求硬超时 `DEC-262`。
+> 采集时刻与会话时长 `DEC-076`。 五所齐立即计算 `DEC-259`，品种补齐后立即重算 `DEC-260`。金银榜内增减与可见净仓 `DEC-261`。中金所日行情请求硬超时 `DEC-262`。前端静态信号卡取成本对齐截止日 `DEC-263`。
 > 教训类不用翻本文,已收敛到 `docs/PITFALLS.md`。
 
 ## 1. 文档用途
@@ -9676,3 +9676,25 @@ AU2702 多 +55、AU2704 多 +1,621、AU2708 多 0、AU2610 空 −9，
 失败计数和日志，取消闹钟并恢复原信号处理器，然后继续后续日期；没有任何有效行时脚本
 仍返回非零。该期限只约束单个中金所请求，不改变行情来源、字段、
 落库口径或席位/信号计算规则。
+
+
+## DEC-263
+
+**2026-11-30 · 静态信号卡片引用席位成本必须传截止日期 `trade_date` 对齐数据日**
+
+11-30 16:14 运营者截屏报告：生猪 LH2701/LH2703 逐合约小窗里大批席位显示「成本不可知」，
+同时少数席位仍有 `@成本`。核查生产库：16:00 首轮采集已写入生猪 11-30 席位（300 行），
+但大商所新浪日线行情尚未出齐（LH 11-30 为 0 行），`hog_signals.json` 仍停在 `data_date=2026-11-27`。
+左侧持仓读的是静态 JSON（11-27），右侧 `@成本` 却是前端实时调用 `/api/v1/spread-analytics/seats/net-position`
+且未传 `trade_date`，API 直接算到了无结算价的 11-30：当天加仓席位按 `seat_cost.rs` 口径触发
+`no_settlement_on_add` 报 `cost=null`（LH2703 七家全中），减仓席位保留旧均价（东证/南华/徽商三家全中），
+导致同一张卡片左昨右今且筹码锚跳过当日加仓席位。
+
+后端 `query_seat_net_position` 已完整支持 `trade_date` 截断、缓存键隔离与行情/席位双表版本刷新，
+本次仅在前端补齐三处漏传的截止日（与既有 `IhFollow.vue`、`SeatsView.vue` 口径统一），不动后端与交易策略：
+- `frontend/src/components/HogMoney.vue` 逐合约小窗（`contracts_panel`）透传 `tradeDate: p.data_date`；
+- `frontend/src/components/HogMoney.vue` 跟随方案卡（`loadFollowCosts`）玻璃跨品种卡按各腿对齐 `plan.fg_date`/`plan.sa_date`（兜底 `pair_fgsa.json` 的 `data_date`），跨月/单腿卡对齐本品种 `payload.data_date`；
+- `frontend/src/views/SpreadMonitorView.vue` 玻纯永安对冲簿卡（`loadHedgeCosts`）透传 `tradeDate: hb.data_date`。
+
+待 17:30 行情补齐并触发重算（DEC-259/260）后，信号 JSON 的 `data_date` 推进至当日，
+前端自动以当日为截止日同步切换到完整成本。已补前端回归测试并上线（`66be1c4`）。
