@@ -389,10 +389,12 @@ const hedgeCosts = ref<{ fg: string | null; sa: string | null }>({ fg: null, sa:
 async function loadHedgeCosts() {
   const hb = hedgeBook.value
   if (!hb) return
+  const tradeDate = hb.data_date || undefined
   const one = async (instrument: 'FG' | 'SA', contract: string, net: number | null) => {
     if (net === null || net === 0) return null
     try {
-      const res = await getSeatNetPosition({ instrument, members: [hb.member], contract })
+      // 成本对齐到对冲簿的数据日,避免盘后席位先到、行情未齐时串日。
+      const res = await getSeatNetPosition({ instrument, members: [hb.member], contract, tradeDate })
       const leg = res.data.latest_members.find((m: MemberLeg) => m.member === hb.member)
       if (!leg || leg.missing) return null
       const cost = net > 0 ? leg.long_cost : leg.short_cost

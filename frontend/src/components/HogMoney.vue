@@ -450,19 +450,24 @@ onMounted(async () => {
     error.value = `${e instanceof Error ? e.message : '读取信号数据失败'} — ${failureHint(e)}`
     return
   }
-  loadPlanFromPayload(data.value as { follow_plan?: FollowPlan | null } | null)
+  loadPlanFromPayload(data.value as { data_date?: string; follow_plan?: FollowPlan | null } | null)
   const p = data.value
   if (!p?.members.length) return
   const contracts = (p.contracts_panel ?? []).map((c) => c.contract)
   // 成本要机构+散户两列一起取(DEC-151);名单从面板第一窗读,引擎给什么取什么。
   const panelNames = new Set(p.members.map((m) => m.member))
   for (const r of p.contracts_panel?.[0]?.retail ?? []) panelNames.add(r.member)
+  // 截止日期必须对齐信号 JSON 的 data_date(2026-11-30 实抓):
+  // 盘后 16:05~17:30 大商所席位先入库、新浪行情未齐时,不传 tradeDate 会算到
+  // 当天缺结算价的加仓行,左侧显示昨日持仓、右侧却大面积报「成本不可知」。
+  const panelTradeDate = p.data_date || undefined
   await Promise.all(contracts.map(async (contract) => {
     try {
       const { data: net } = await getSeatNetPosition({
         instrument: props.instrument,
         members: [...panelNames],
-        contract
+        contract,
+        tradeDate: panelTradeDate
       })
       costsByContract.value[contract] =
         Object.fromEntries(net.latest_members.map((m) => [m.member, m]))
@@ -630,27 +635,37 @@ async function loadFollowPlan() {
     // follow_plans 是 2026-09-04 加的多卡字段;follow_plan 单数留着兼容,
     // 万一产物还是旧版(部署与引擎重算之间有窗口)不至于整张卡消失。
     const data = (await res.json()) as {
+      data_date?: string
       follow_plans?: FollowPlan[] | null; follow_plan?: FollowPlan | null }
     followPlans.value = data.follow_plans ?? (data.follow_plan ? [data.follow_plan] : [])
+    await loadFollowCosts(data.data_date)
+    return
   } catch {
     return                                       // 取不到就不显示这张卡
   }
-  await loadFollowCosts()
 }
 
 /** 跨月版:方案就在本品种 payload 里,主数据到位之后调。 */
-function loadPlanFromPayload(payload: { follow_plan?: FollowPlan | null } | null) {
+function loadPlanFromPayload(payload: { data_date?: string; follow_plan?: FollowPlan | null } | null) {
   if (props.instrument === 'FG') return          // 玻璃页那张走 pair_fgsa,别互相覆盖
   followPlans.value = payload?.follow_plan ? [payload.follow_plan] : []
-  void loadFollowCosts()
+  void loadFollowCosts(payload?.data_date)
 }
 
-async function loadFollowCosts() {
+async function loadFollowCosts(fallbackDate?: string) {
   const jobs = followPlans.value.flatMap((plan) =>
     (plan.legs ?? []).map(async (lg) => {
       try {
+        // 各腿成本对齐到对应腿的数据日(跨品种卡分读 fg_date/sa_date,其余用 payload.data_date),
+        // 避免盘后席位先到、行情未齐时串日打出「成本不可知」。
+        const legDate = lg.instrument === 'FG'
+          ? plan.fg_date
+          : lg.instrument === 'SA'
+            ? plan.sa_date
+            : null
+        const tradeDate = (legDate || fallbackDate || undefined)
         const { data: net } = await getSeatNetPosition({
-          instrument: lg.instrument, members: [plan.member], contract: lg.contract
+          instrument: lg.instrument, members: [plan.member], contract: lg.contract, tradeDate
         })
         // 不标类型:本文件的 MemberLeg 是五窗那个,与接口返回的同名类型不是一回事。
         const m = net.latest_members.find((x) => x.member === plan.member)

@@ -777,4 +777,83 @@ describe('生猪机构资金', () => {
     expect(w.find('.err').exists()).toBe(true)
     w.unmount()
   })
+
+  it('逐合约小窗与跟随方案卡取成本时必须携带截止日期,避免盘后串日成本不可知', async () => {
+    // 2026-11-30 实抓:16:05 大商所席位已入库但新浪行情未齐,不带 trade_date
+    // 会算到当天缺结算价的加仓行,左侧显示昨日持仓、右侧却大面积「成本不可知」。
+    const seen: string[] = []
+    const JM_PAYLOAD = {
+      ...PAYLOAD,
+      instrument: 'JM',
+      name: '焦煤 JM',
+      data_date: '2026-11-27',
+      contracts_panel: [
+        { contract: 'JM2701', days_left: 40,
+          members: [{ member: '国泰君安', net: -100, change: null, on_board: true }] }
+      ],
+      follow_plan: {
+        state: 'spread' as const,
+        member: '中泰期货',
+        legs: [
+          { contract: 'JM2701', instrument: 'JM', side: 'long' as const, lots: 5, px: 1200, member_net: 500, value_wan: 36 }
+        ],
+        note: '测试'
+      }
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString()
+      seen.push(url)
+      if (url.includes('/seats/net-position')) {
+        return { ok: true, status: 200, json: async () => NET_POSITION } as Response
+      }
+      return { ok: true, status: 200, json: async () => JM_PAYLOAD } as Response
+    }))
+    const w = mount(HogMoney, { props: { instrument: 'JM' as const }, global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    await flushPromises()
+    const costUrls = seen.filter((u) => u.includes('/seats/net-position'))
+    expect(costUrls.length).toBeGreaterThanOrEqual(2)
+    expect(costUrls.every((u) => u.includes('trade_date=2026-11-27'))).toBe(true)
+    w.unmount()
+  })
+
+  it('玻璃跨品种跟随方案按各腿 fg_date/sa_date 对齐成本截止日', async () => {
+    const seen: string[] = []
+    const FG_PAYLOAD = { ...PAYLOAD, instrument: 'FG', data_date: '2026-11-27' }
+    const PAIR_FGSA = {
+      data_date: '2026-11-27',
+      follow_plans: [{
+        state: 'opposite',
+        member: '永安期货',
+        fg_date: '2026-11-27',
+        sa_date: '2026-11-26',
+        legs: [
+          { contract: 'FG2701', instrument: 'FG', side: 'short', lots: 10, px: 1100, member_net: -5000, value_wan: 22 },
+          { contract: 'SA2701', instrument: 'SA', side: 'long', lots: 8, px: 1300, member_net: 4000, value_wan: 20.8 }
+        ],
+        note: '测试跨品种双腿日期对齐'
+      }]
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = input.toString()
+      seen.push(url)
+      if (url.includes('/seats/net-position')) {
+        return { ok: true, status: 200, json: async () => NET_POSITION } as Response
+      }
+      if (url.includes('pair_fgsa.json')) {
+        return { ok: true, status: 200, json: async () => PAIR_FGSA } as Response
+      }
+      return { ok: true, status: 200, json: async () => FG_PAYLOAD } as Response
+    }))
+    const w = mount(HogMoney, { props: { instrument: 'FG' as const }, global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    await flushPromises()
+    expect(seen.some((u) =>
+      u.includes('/seats/net-position') && u.includes('contract=FG2701') && u.includes('trade_date=2026-11-27')
+    )).toBe(true)
+    expect(seen.some((u) =>
+      u.includes('/seats/net-position') && u.includes('contract=SA2701') && u.includes('trade_date=2026-11-26')
+    )).toBe(true)
+    w.unmount()
+  })
 })
