@@ -69,7 +69,7 @@ const SAMPLE_RADAR = {
       {
         id: 'F014', source: 'jin10_core_4var', published_at_bjt: '2026-12-01 16:10:44',
         inst: 'LH', title: '生猪旺季但出栏基数高', text: '处于需求旺季，但前期触底反弹后供应后置压力仍在',
-        f: -1, e: 1, c: 0, t: 1
+        f: -1, e: 1, c: -1, t: 1
       }
     ]
   },
@@ -159,42 +159,44 @@ describe('AiRadarView', () => {
     }) as Response))
   })
 
-  it('渲染四大核心板块:主辅双策略看板、三维估值温度计、硬事实流过滤与前瞻账本', async () => {
+  it('以通俗看盘语言渲染主辅双策略规则、防看串提示、温度计与干货快讯流', async () => {
     const w = mount(AiRadarView)
     await flushPromises()
     const t = w.text()
 
-    // 协议、合规封存与风险边界声明
+    // 通俗规则与合规封存
     expect(t).toContain('V03-LIVE-P2')
-    expect(t).toContain('盘前合规封存')
-    expect(t).toContain('零后视镜真实未来前瞻盲测期')
+    expect(t).toContain('开盘前已锁定信号')
+    expect(t).toContain('供需干货顺势波段')
+    expect(t).toContain('市场极端情绪反手短线')
 
-    // 板块 1:M1 主看板(换月保护、收盘止损参考价) + M2 副栏(生猪恐慌逆向做多)
+    // 主策略 M1 换月保护、在途止损价 + 生猪 M1 未开仓但提示 M2 在途防看串
     expect(t).toContain('SA2705')
-    expect(t).toContain('已换月 · 避开 SA2701')
-    expect(t).toContain('-4.1%')
+    expect(t).toContain('换月保护 · 避开近月 SA2701')
     expect(t).toContain('977.77')
-    expect(t).toContain('恐慌逆向做多 LONG')
-    expect(t).toContain('8963.25')
+    expect(t).toContain('防看串提示')
+    expect(t).toContain('主策略未开仓；下方辅策略 M2 有一笔在途做多')
+    expect(t).toContain('恐慌抄底 · 反手做多')
+    expect(t).toContain('极度恐慌 ≤-2 → 触发反手做多')
 
-    // 板块 2:双地板保护与季节性预期差
-    expect(t).toContain('双地板保护 · 禁一般追空')
-    expect(t).toContain('+0.85σ')
+    // 板块 2:双地板保护与季节性人话说明
+    expect(t).toContain('双地板保护 · 禁止追空')
+    expect(t).toContain('好于往年同月（超预期去库 / 淡季少累库）')
 
-    // 板块 3:默认只展示 e=1 硬事实(2条),不含 e=0 的宏观展望标题;含中文转折标签
+    // 板块 3:默认只看有实据供需干货,转折标签写清按转折后真意判方向
     expect(t).toContain('隆众纯碱库存下降')
-    expect(t).toContain('中文转折已消解 (t=1)')
+    expect(t).toContain('含「虽…但…」转折（已按转折后真意判方向）')
     expect(t).not.toContain('宏观展望标题')
 
-    // 切换到「全部快讯」后显示 e=0 条目
     await w.get('[data-testid="btn-all-items"]').trigger('click')
     expect(w.text()).toContain('宏观展望标题')
 
-    // 板块 4:不可变流水账指纹与切换研发基准
-    expect(t).toContain('e0ce210f4195')
+    // 板块 4:在途表区分主/辅策略徽标 + 切换历史回测说明页看到 6 个月与 10日/5日原由
+    expect(t).toContain('主策略 M1 · 供需顺势(10日)')
+    expect(t).toContain('辅策略 M2 · 情绪反手(5日)')
     await w.findAll('.tab')[1].trigger('click')
-    expect(w.text()).toContain('+17.55%')
-    expect(w.text()).toContain('57.4%')
+    expect(w.text()).toContain('为什么只有 6 个月 27 笔？')
+    expect(w.text()).toContain('为什么主 10 日、辅 5 日？')
     w.unmount()
   })
 

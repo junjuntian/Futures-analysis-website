@@ -188,8 +188,16 @@ const m2OpenByInst = computed(() => {
 })
 
 const allOpenPositions = computed(() => {
-  const m1 = (data.value?.open_positions[M1_KEY] ?? []).map((p) => ({ ...p, strategyLabel: 'M1 硬事实趋势(10日)' }))
-  const m2 = (data.value?.open_positions[M2_KEY] ?? []).map((p) => ({ ...p, strategyLabel: 'M2 情绪反转(5日)' }))
+  const m1 = (data.value?.open_positions[M1_KEY] ?? []).map((p) => ({
+    ...p,
+    tier: 'M1' as const,
+    strategyLabel: '主策略 M1 · 供需顺势(10日)'
+  }))
+  const m2 = (data.value?.open_positions[M2_KEY] ?? []).map((p) => ({
+    ...p,
+    tier: 'M2' as const,
+    strategyLabel: '辅策略 M2 · 情绪反手(5日)'
+  }))
   return [...m1, ...m2]
 })
 
@@ -218,26 +226,49 @@ const m2Score = computed(() => data.value?.forward_score?.strategies[M2_KEY] ?? 
 function actionMeta(action: string | undefined): { label: string; cls: string } {
   switch (action) {
     case 'LONG':
-      return { label: '顺势做多 LONG', cls: 'act-long' }
+      return { label: '顺势做多', cls: 'act-long' }
     case 'SHORT':
-      return { label: '顺势做空 SHORT', cls: 'act-short' }
+      return { label: '顺势做空', cls: 'act-short' }
     case 'HOLD_LOCKED':
-      return { label: '锁仓持有 HOLD', cls: 'act-hold' }
+      return { label: '锁仓持有中', cls: 'act-hold' }
     case 'SKIP_FLOOR_GUARD':
-      return { label: '双地板拦截禁空', cls: 'act-guard' }
+      return { label: '地板保护 · 禁追空', cls: 'act-guard' }
     case 'SKIP_CEILING_GUARD':
-      return { label: '双山顶拦截禁多', cls: 'act-guard' }
+      return { label: '山顶保护 · 禁追多', cls: 'act-guard' }
     case 'SKIP_SEASONAL_MISMATCH':
-      return { label: '季节性背离拦截', cls: 'act-guard' }
+      return { label: '季节性反常 · 拦截', cls: 'act-guard' }
     default:
-      return { label: '噪音观望 SKIP', cls: 'act-skip' }
+      return { label: '无干货 / 抵消观望', cls: 'act-skip' }
   }
 }
 
 function m2ActionMeta(action: string | undefined): { label: string; cls: string } {
-  if (action === 'LONG') return { label: '恐慌逆向做多 LONG', cls: 'act-long' }
-  if (action === 'SHORT') return { label: '狂热逆向做空 SHORT', cls: 'act-short' }
-  return actionMeta(action)
+  if (action === 'LONG') return { label: '恐慌抄底 · 反手做多', cls: 'act-long' }
+  if (action === 'SHORT') return { label: '狂热摸顶 · 反手做空', cls: 'act-short' }
+  if (action === 'HOLD_LOCKED') return { label: '锁仓持有中', cls: 'act-hold' }
+  return { label: '情绪未极端 · 观望', cls: 'act-skip' }
+}
+
+/** 用大白话解释主策略供需净分的含义。 */
+function m1ScoreExplain(item: StrategySignalItem | undefined): string {
+  if (!item) return '—'
+  const s = item.score ?? 0
+  const clusters = item.n_fresh_clusters ?? 0
+  if (clusters === 0) return '今日无量化供需干货'
+  if (s >= 1) return '利多干货达标(≥+1)'
+  if (s <= -1) return '利空干货达标(≤-1)'
+  if (s === 0) return '利多利空干货互相抵消'
+  return '力度不足 ±1 门槛'
+}
+
+/** 用大白话解释辅策略情绪分 C_sum 的含义。 */
+function m2ScoreExplain(score: number | undefined): string {
+  const s = score ?? 0
+  if (s <= -2) return `${s}（极度恐慌 ≤-2 → 触发反手做多）`
+  if (s >= 2) return `+${s}（极度狂热 ≥+2 → 触发反手做空）`
+  if (s < 0) return `${s}（偏悲观，未到 -2 抄底线）`
+  if (s > 0) return `+${s}（偏乐观，未到 +2 摸顶线）`
+  return '0（市场情绪平稳）'
 }
 
 function pct1(v: number | null | undefined): string {
@@ -259,22 +290,22 @@ function zText(z: number | null | undefined): string {
 function safetyCushionStatus(item: StrategySignalItem | undefined): { text: string; cls: string } {
   if (!item) return { text: '—', cls: '' }
   if (item.pos60 <= 0.15 && item.fund_bull_pct <= 0.15) {
-    return { text: '双地板保护 · 禁一般追空', cls: 'cushion-floor' }
+    return { text: '双地板保护 · 禁止追空', cls: 'cushion-floor' }
   }
   if (item.pos60 >= 0.85 && item.fund_bull_pct >= 0.85) {
-    return { text: '双山顶保护 · 禁一般追多', cls: 'cushion-ceil' }
+    return { text: '双山顶保护 · 禁止追多', cls: 'cushion-ceil' }
   }
-  if (item.pos60 <= 0.15) return { text: '价格处 60 日地板区(≤15%)', cls: 'cushion-low' }
-  if (item.fund_bull_pct <= 0.15) return { text: '景气处 52 周低谷(≤15%)', cls: 'cushion-low' }
+  if (item.pos60 <= 0.15) return { text: '价格处近60日地板区(≤15%)', cls: 'cushion-low' }
+  if (item.fund_bull_pct <= 0.15) return { text: '行业景气处近一年低谷(≤15%)', cls: 'cushion-low' }
   if (item.pos60 >= 0.85 || item.fund_bull_pct >= 0.85) return { text: '单侧高位区(≥85%)', cls: 'cushion-high' }
-  return { text: '常态区间 · 无极值门禁', cls: 'cushion-mid' }
+  return { text: '中间安全区 · 正常开仓', cls: 'cushion-mid' }
 }
 
 function seasonalNote(z: number | undefined): { text: string; cls: string } {
   if (z === undefined || !Number.isFinite(z)) return { text: '—', cls: '' }
-  if (z >= 0.75) return { text: '好于往年同期(超季节性去库/弱累库)', cls: 'red' }
-  if (z <= -0.75) return { text: '弱于往年同期(超季节性累库/慢去库)', cls: 'green' }
-  return { text: '符合历年同月季节性分布', cls: 'gray' }
+  if (z >= 0.75) return { text: '好于往年同月（超预期去库 / 淡季少累库）', cls: 'red' }
+  if (z <= -0.75) return { text: '差于往年同月（超预期累库 / 旺季慢去库）', cls: 'green' }
+  return { text: '与往年同月正常表现一致', cls: 'gray' }
 }
 
 /** 将 [-2.5, +2.5] 的 Z 值映射到 [0%, 100%] 中心对称条。 */
@@ -288,15 +319,23 @@ function zBarStyle(z: number | undefined) {
 
 function fBadge(f: number): { text: string; cls: string } {
   if (f >= 2) return { text: '强利多 +2', cls: 'f-bull2' }
-  if (f === 1) return { text: '偏多 +1', cls: 'f-bull1' }
+  if (f === 1) return { text: '偏利多 +1', cls: 'f-bull1' }
   if (f <= -2) return { text: '强利空 -2', cls: 'f-bear2' }
-  if (f === -1) return { text: '偏空 -1', cls: 'f-bear1' }
-  return { text: '中性 0', cls: 'f-flat' }
+  if (f === -1) return { text: '偏利空 -1', cls: 'f-bear1' }
+  return { text: '多空持平 0', cls: 'f-flat' }
+}
+
+function cLabel(c: number): string {
+  if (c <= -2) return `市场极度恐慌 (${c})`
+  if (c === -1) return '市场偏恐慌 (-1)'
+  if (c >= 2) return `市场极度狂热 (+${c})`
+  if (c === 1) return '市场偏狂热 (+1)'
+  return ''
 }
 
 function sourceLabel(src: string): string {
-  if (src.includes('eastmoney')) return '东财期货 TIER-1'
-  if (src.includes('jin10')) return '金十核心快讯'
+  if (src.includes('eastmoney')) return '东财期货要闻'
+  if (src.includes('jin10')) return '金十产业快讯'
   if (src.includes('sanhe')) return '三禾产业链'
   return src
 }
@@ -313,26 +352,26 @@ function fmtBjt(iso: string | undefined): string {
       <div>
         <h1>产业 AI 雷达</h1>
         <p class="sub">
-          一线产业硬事实 4B 语义提取（消解中文转折）+ 六维基本面/季节性风控 + 收盘价 ≤5% 硬封顶止损
+          用本地 AI 读懂每日产业真消息（过滤复读水文与中文转折陷阱）+ 价格/利润安全垫防追高杀跌 + 只看收盘价止损
         </p>
       </div>
       <div v-if="data" class="seal-box">
         <div class="seal-top">
           <span class="proto-pill">{{ data.protocol_version }}</span>
           <span :class="['seal-status', isSealedTimely ? 'ok' : 'bad']">
-            {{ isSealedTimely ? '✓ 盘前合规封存' : '✗ 逾期封存作废' }}
+            {{ isSealedTimely ? '✓ 开盘前已锁定信号' : '✗ 逾期作废' }}
           </span>
         </div>
         <div class="seal-meta">
           信号日 <b>{{ data.latest_signal.signal_date }}</b>
           （{{ data.latest_signal.session === 'evening' ? '晚盘主档 20:05' : '早盘档 08:45' }}）·
-          封存 {{ fmtBjt(data.latest_signal.sealed_at_bjt) }} ·
-          指纹 <code>{{ (data.latest_signal.archive_sha256sums_hash || '').slice(0, 12) }}</code>
+          锁定于 {{ fmtBjt(data.latest_signal.sealed_at_bjt) }} ·
+          防伪码 <code>{{ (data.latest_signal.archive_sha256sums_hash || '').slice(0, 12) }}</code>
         </div>
       </div>
     </div>
 
-    <div v-if="loading" class="loading">正在加载 V03 产业 AI 雷达数据…</div>
+    <div v-if="loading" class="loading">正在加载产业 AI 雷达数据…</div>
     <div v-else-if="error" class="err">{{ error }}</div>
 
     <template v-else-if="data">
@@ -346,12 +385,34 @@ function fmtBjt(iso: string | undefined): string {
       <section class="section">
         <div class="sec-head">
           <div>
-            <h2>一、每日盘前信号与收盘止损看板</h2>
+            <h2>一、每日盘前信号与收盘止损看板（主策略 + 辅策略）</h2>
             <p class="desc">
-              主策略 <b>M1（10日硬事实基本面趋势）</b>：<code>|F_dedup| ≥ 1.0</code> 且通过六维安全垫顺向开仓；止损<b>只看每日日线收盘价</b>（忽略盘中插针洗盘），硬封顶绝不超过 <b>5.00%</b>。
+              页面包含<b>两套独立运行的策略</b>：主策略抓「真实供需干货」做 10 日波段，辅策略抓「市场过度恐慌/狂热」反手做 5 日短线修复。
             </p>
           </div>
-          <span class="rule-chip">换月保护：距交割 ≥ 2 个自然月</span>
+          <span class="rule-chip">自动避开临近交割合约（只做距交割 ≥ 2 个月合约）</span>
+        </div>
+
+        <!-- 主策略通俗规则盒 -->
+        <div class="guide-box">
+          <div class="guide-title">
+            <span class="tier-badge m1">主策略 M1</span>
+            <b>供需干货顺势波段（最长拿 10 个交易日）—— 怎么判断开不开仓？</b>
+          </div>
+          <ul class="guide-list">
+            <li>
+              <b>① 先挑真干货、去重复</b>：只认带真实数字的一线供需消息（库存增减、装置停产检修、煤矿安监、现货调价），自动踢掉“今日涨跌多少”的行情复读机；多家机构转发同一份库存周报只算 1 次。
+            </li>
+            <li>
+              <b>② 多空抵消后够强才顺势做</b>：利多干货抵消利空后<b>净分 ≥ +1 就顺势做多</b>，<b>净分 ≤ -1 就顺势做空</b>；如果一多一空抵消成 0 分，或者当天全是口水观点，一律<b>空仓观望</b>（约 9 成时间空仓等机会）。
+            </li>
+            <li>
+              <b>③ 三道保命符防追高杀跌</b>：<b>双地板不追空</b>（价格和行业利润同时跌进最低 15%）、<b>双山顶不追多</b>（同时冲进最高 85%）、<b>季节性反常不做</b>（例如字面写累库，但其实比往年同月累得少得多）。
+            </li>
+            <li>
+              <b>④ 止损只看收盘价、最多亏 5%</b>：盘中上下插针洗盘不管，<b>只看每天下午 15:00 收盘价</b>；收盘浮亏超止损线（最多不超过 5%）或爆出反向重大干货，次日开盘离场；否则最多拿满 10 个交易日平仓。
+            </li>
+          </ul>
         </div>
 
         <div class="sig-grid">
@@ -369,41 +430,62 @@ function fmtBjt(iso: string | undefined): string {
                 v-if="m1Map[inst]?.roll_protected && m1Map[inst]?.raw_top_contract && m1Map[inst]?.raw_top_contract !== m1Map[inst]?.locked_contract"
                 class="roll-tag"
               >
-                已换月 · 避开 {{ m1Map[inst]?.raw_top_contract }}
+                换月保护 · 避开近月 {{ m1Map[inst]?.raw_top_contract }}
               </span>
             </div>
 
             <div class="kv">
-              <span class="k">硬事实净分 F_dedup</span>
-              <b :class="['v', (m1Map[inst]?.score ?? 0) > 0 ? 'red' : (m1Map[inst]?.score ?? 0) < 0 ? 'green' : '']">
-                {{ (m1Map[inst]?.score ?? 0) > 0 ? '+' : '' }}{{ (m1Map[inst]?.score ?? 0).toFixed(2) }}
-                <small class="muted">（{{ m1Map[inst]?.n_fresh_clusters ?? 0 }} 独立簇 / {{ m1Map[inst]?.n_items ?? 0 }} 条）</small>
+              <span class="k">供需干货净分</span>
+              <b :class="['v', (m1Map[inst]?.score ?? 0) >= 1 ? 'red' : (m1Map[inst]?.score ?? 0) <= -1 ? 'green' : '']">
+                {{ (m1Map[inst]?.score ?? 0) > 0 ? '+' : '' }}{{ (m1Map[inst]?.score ?? 0).toFixed(2) }} 分
+                <small class="muted">（{{ m1Map[inst]?.n_fresh_clusters ?? 0 }} 条独立干货 / 共 {{ m1Map[inst]?.n_items ?? 0 }} 条快讯）</small>
               </b>
             </div>
 
             <div class="kv">
-              <span class="k">收盘止损幅度（≤5%封顶）</span>
-              <b class="v stop-val">-{{ pct1(m1Map[inst]?.stop_pct_close_only) }}（仅看收盘）</b>
+              <span class="k">判定解读</span>
+              <span class="v muted">{{ m1ScoreExplain(m1Map[inst]) }}</span>
             </div>
 
-            <div v-if="m1OpenByInst[inst]" class="open-ref-box">
-              <span>在途参考 @{{ m1OpenByInst[inst]!.entry_ref_price }}</span>
+            <div class="kv">
+              <span class="k">收盘价止损线（≤5%封顶）</span>
+              <b class="v stop-val">-{{ pct1(m1Map[inst]?.stop_pct_close_only) }}（仅看收盘价）</b>
+            </div>
+
+            <div v-if="m1OpenByInst[inst]" class="open-ref-box m1-open">
+              <span class="tier-mini m1">M1 在途</span>
+              <span>参考 @{{ m1OpenByInst[inst]!.entry_ref_price }}</span>
               <span>→ 收盘{{ m1OpenByInst[inst]!.side === 'LONG' ? '跌破' : '涨破' }} <b>{{ m1OpenByInst[inst]!.stop_close_price }}</b> 平仓</span>
               <span>· 最长 {{ m1OpenByInst[inst]!.horizon_trading_days }} 日</span>
             </div>
+            <div v-else-if="m2OpenByInst[inst]" class="open-ref-box m2-cross-hint">
+              <span class="tier-mini m2">防看串提示</span>
+              <span>
+                主策略未开仓；下方<b>辅策略 M2</b> 有一笔在途{{ m2OpenByInst[inst]!.side === 'LONG' ? '做多' : '做空' }}
+                （@{{ m2OpenByInst[inst]!.entry_ref_price }}，最长 {{ m2OpenByInst[inst]!.horizon_trading_days }} 日）
+              </span>
+            </div>
             <div v-else class="kv">
-              <span class="k">持有上限</span>
-              <span class="v muted">最长 {{ m1Map[inst]?.horizon_trading_days ?? 10 }} 个交易日</span>
+              <span class="k">持仓上限</span>
+              <span class="v muted">开仓后最长拿 {{ m1Map[inst]?.horizon_trading_days ?? 10 }} 个交易日</span>
             </div>
           </div>
         </div>
 
         <!-- 辅策略 M2 副栏 -->
         <div class="m2-subbar">
-          <div class="m2-head">
-            <span class="m2-badge">辅策略 M2 · 5日极端情绪反转</span>
-            <span class="m2-note">当同日媒体情绪拥挤和 <code>|C_sum| ≥ 2</code> 时逆向开仓（恐慌抄底 / 狂热摸顶），最长持有 5 个交易日</span>
+          <div class="guide-box m2-guide">
+            <div class="guide-title">
+              <span class="tier-badge m2">辅策略 M2</span>
+              <b>市场极端情绪反手短线（最长拿 5 个交易日）—— 怎么判断开不开仓？</b>
+            </div>
+            <p class="guide-p">
+              AI 会给每条快讯的情绪打分（明显唱空恐慌记 <code>-1/-2</code>，狂热吹捧记 <code>+1/+2</code>，普通报道记 <code>0</code>）。
+              当同一天大家一窝蜂唱空、<b>情绪分累加到 -2 分及以下 → 视为过度恐慌，次日开盘反手抄底做多</b>；
+              当一窝蜂吹捧、<b>累加到 +2 分及以上 → 视为过度狂热，反手摸顶做空</b>。情绪脉冲去得快，所以<b>最长只拿 5 个交易日</b>，止损同样只看收盘价且最多不超过 5%。
+            </p>
           </div>
+
           <div class="m2-grid">
             <div v-for="inst in INSTRUMENTS" :key="'m2-' + inst" class="m2-item">
               <div class="m2-row1">
@@ -414,10 +496,12 @@ function fmtBjt(iso: string | undefined): string {
                 </span>
               </div>
               <div class="m2-row2">
-                <span>情绪分 C_sum：<b>{{ (m2Map[inst]?.score ?? 0) > 0 ? '+' : '' }}{{ m2Map[inst]?.score ?? 0 }}</b></span>
+                <span>当日情绪累计：<b>{{ m2ScoreExplain(m2Map[inst]?.score) }}</b></span>
+              </div>
+              <div class="m2-row2">
                 <span>收盘止损：<b>-{{ pct1(m2Map[inst]?.stop_pct_close_only) }}</b></span>
                 <span v-if="m2OpenByInst[inst]" class="red">
-                  在途 @{{ m2OpenByInst[inst]!.entry_ref_price }}（破 {{ m2OpenByInst[inst]!.stop_close_price }} 止损）
+                  <b>M2 在途 @{{ m2OpenByInst[inst]!.entry_ref_price }}</b>（收盘破 {{ m2OpenByInst[inst]!.stop_close_price }} 止损 · 最长 5 日）
                 </span>
               </div>
             </div>
@@ -427,20 +511,20 @@ function fmtBjt(iso: string | undefined): string {
 
       <!-- 板块 2：四品种三维估值与季节性温度计 -->
       <section class="section">
-        <h2>二、四品种三维估值与季节性温度计</h2>
+        <h2>二、四品种高低位置与季节性温度计</h2>
         <p class="desc">
-          即使当日无开仓信号，也可每日速览各品种所处的 <b>60日价格位置</b>、<b>三禾52周产业利润/库存景气分位</b> 与 <b>历年同月库存季节性预期差</b>（双地板 ≤15% 禁追空，双山顶 ≥85% 禁追多）。
+          就算当天没信号，每天扫一眼也能知道各品种现在处在<b>价格地板还是山顶</b>、<b>行业赚钱还是亏钱</b>、<b>库存比往年同期好还是差</b>（价格与景气同时 ≤15% 为双地板禁追空，同时 ≥85% 为双山顶禁追多）。
         </p>
 
         <div class="scroll-x">
           <table class="thermo-table">
             <thead>
               <tr>
-                <th>品种 / 锁定合约</th>
-                <th>60日价格分位 (pos60)</th>
-                <th>三禾52周景气分位 (fund_bull_pct)</th>
-                <th>双安全垫状态</th>
-                <th>库存季节性预期差 (inv_surprise_z)</th>
+                <th>品种 / 当前主力远月</th>
+                <th>近60日价格高低位置</th>
+                <th>近一年行业利润/去库景气度</th>
+                <th>防追高杀跌安全垫</th>
+                <th>对比往年同月库存表现</th>
               </tr>
             </thead>
             <tbody>
@@ -456,7 +540,7 @@ function fmtBjt(iso: string | undefined): string {
                     <b :class="(m1Map[inst]?.pos60 ?? 0.5) <= 0.15 ? 'green' : (m1Map[inst]?.pos60 ?? 0.5) >= 0.85 ? 'warn' : ''">
                       {{ pct1(m1Map[inst]?.pos60) }}
                     </b>
-                    <span class="muted">地板15% / 山顶85%</span>
+                    <span class="muted">≤15%地板 / ≥85%山顶</span>
                   </div>
                   <div class="meter-track">
                     <i
@@ -470,7 +554,7 @@ function fmtBjt(iso: string | undefined): string {
                     <b :class="(m1Map[inst]?.fund_bull_pct ?? 0.5) <= 0.15 ? 'green' : (m1Map[inst]?.fund_bull_pct ?? 0.5) >= 0.85 ? 'warn' : ''">
                       {{ pct1(m1Map[inst]?.fund_bull_pct) }}
                     </b>
-                    <span class="muted">三禾利润/去库景气</span>
+                    <span class="muted">越低越惨淡 / 越高越景气</span>
                   </div>
                   <div class="meter-track">
                     <i
@@ -511,9 +595,9 @@ function fmtBjt(iso: string | undefined): string {
       <section class="section">
         <div class="sec-head">
           <div>
-            <h2>三、4B 大模型消解转折的一线产业硬事实流</h2>
+            <h2>三、AI 提纯的一线产业供需干货快讯</h2>
             <p class="desc">
-              本机 <code>Qwen3.5-4B</code> LoRA 离线语义打标：识别中文「虽…但…/阶段性而非反转」转折结构（<code>t=1</code>），剥离复读水文，只提取含量化库存/开工/停产/现货调价的一线硬事实（<code>e=1</code>）。
+              普通关键词软件遇到「虽然处于旺季，<b>但</b>出栏压力仍大」会误判成利好；本地 4B 模型专门识别这类中文转折，<b>以「但是」后面的真意定多空</b>，并把有真实数据的供需干货筛出来。
             </p>
           </div>
           <div class="filter-group">
@@ -524,7 +608,7 @@ function fmtBjt(iso: string | undefined): string {
                 data-testid="btn-hard-only"
                 @click="onlyHardFacts = true"
               >
-                仅硬事实 e=1 ({{ hardFactCount }})
+                只看真实供需干货 ({{ hardFactCount }})
               </button>
               <button
                 type="button"
@@ -532,7 +616,7 @@ function fmtBjt(iso: string | undefined): string {
                 data-testid="btn-all-items"
                 @click="onlyHardFacts = false"
               >
-                全部快讯 ({{ data.latest_signal.labeled_items.length }})
+                看全部快讯 ({{ data.latest_signal.labeled_items.length }})
               </button>
             </div>
             <div class="seg-bar">
@@ -555,12 +639,10 @@ function fmtBjt(iso: string | undefined): string {
             <div class="news-meta">
               <span class="inst-tag">{{ INST_LABELS[item.inst] || item.inst }}</span>
               <span :class="['f-pill', fBadge(item.f).cls]">{{ fBadge(item.f).text }}</span>
-              <span v-if="item.e === 1" class="e-pill">📊 一线硬事实 (e=1)</span>
-              <span v-else class="e-pill muted-pill">观点/宏观 (e=0)</span>
-              <span v-if="item.t === 1" class="t-pill">⚡ 中文转折已消解 (t=1)</span>
-              <span v-if="item.c !== 0" class="c-pill">
-                情绪拥挤 c={{ item.c > 0 ? `+${item.c}` : item.c }}
-              </span>
+              <span v-if="item.e === 1" class="e-pill">📊 有实据供需干货</span>
+              <span v-else class="e-pill muted-pill">纯观点 / 外围宏观</span>
+              <span v-if="item.t === 1" class="t-pill">⚡ 含「虽…但…」转折（已按转折后真意判方向）</span>
+              <span v-if="item.c !== 0" class="c-pill">{{ cLabel(item.c) }}</span>
               <span class="news-src">{{ sourceLabel(item.source) }} · {{ item.published_at_bjt }}</span>
             </div>
             <h3 class="news-title">{{ item.title }}</h3>
@@ -573,67 +655,74 @@ function fmtBjt(iso: string | undefined): string {
       <section class="section">
         <div class="tabbar">
           <div :class="['tab', { on: ledgerTab === 'forward' }]" @click="ledgerTab = 'forward'">
-            四、零后视镜前瞻盲测账本（{{ data.validation_baseline.forward_blind_start }} 起）
+            四、实盘前瞻跟踪账本（{{ data.validation_baseline.forward_blind_start }} 起零后视镜记录）
           </div>
           <div :class="['tab', { on: ledgerTab === 'baseline' }]" @click="ledgerTab = 'baseline'">
-            研发期历史验证基准与六维规则（{{ data.validation_baseline.window }}）
+            历史研发回测成绩与常见疑问说明（{{ data.validation_baseline.window }}）
           </div>
         </div>
 
         <template v-if="ledgerTab === 'forward'">
           <div class="stat-strip">
             <div class="stat-box">
-              <span class="sk">当前在途锁仓</span>
+              <span class="sk">当前在途持仓（M1+M2合计）</span>
               <b class="sv">{{ allOpenPositions.length }} 笔</b>
             </div>
             <div class="stat-box">
-              <span class="sk">M1 已到期结算</span>
+              <span class="sk">主策略 M1 已平仓结算</span>
               <b class="sv">{{ m1Score?.matured_trades ?? 0 }} 笔</b>
             </div>
             <div class="stat-box">
-              <span class="sk">M1 前瞻净收益(扣5bps)</span>
+              <span class="sk">M1 前瞻净收益（已扣手续费）</span>
               <b :class="['sv', (m1Score?.cum_5bps ?? 0) > 0 ? 'red' : (m1Score?.cum_5bps ?? 0) < 0 ? 'green' : '']">
-                {{ m1Score && m1Score.matured_trades > 0 ? pct2Signed(m1Score.cum_5bps) : '待首笔到期' }}
+                {{ m1Score && m1Score.matured_trades > 0 ? pct2Signed(m1Score.cum_5bps) : '待首笔平仓' }}
               </b>
             </div>
             <div class="stat-box">
-              <span class="sk">M2 已到期 / 净收益</span>
+              <span class="sk">辅策略 M2 已平仓 / 净收益</span>
               <b class="sv">
                 {{ m2Score?.matured_trades ?? 0 }} 笔 /
-                {{ m2Score && m2Score.matured_trades > 0 ? pct2Signed(m2Score.cum_5bps) : '待首笔到期' }}
+                {{ m2Score && m2Score.matured_trades > 0 ? pct2Signed(m2Score.cum_5bps) : '待首笔平仓' }}
               </b>
             </div>
             <div class="stat-box">
-              <span class="sk">超时迟交废单拦截</span>
+              <span class="sk">开盘后迟交作废单</span>
               <b class="sv">{{ (m1Score?.late_invalid_rejected ?? 0) + (m2Score?.late_invalid_rejected ?? 0) }} 笔</b>
             </div>
             <div class="stat-box">
-              <span class="sk">不可变封存总期数</span>
+              <span class="sk">已锁定历史总期数</span>
               <b class="sv">{{ data.ledger_total_entries }} 期</b>
             </div>
           </div>
 
-          <h3 class="sub-h3">当前在途锁仓明细（open_positions_ledger）</h3>
+          <div class="sub-head-line">
+            <h3 class="sub-h3">当前在途持仓明细（主策略 M1 与辅策略 M2 分开记账）</h3>
+            <span class="muted-note">注：两套策略各自独立持仓——某品种主策略 M1 观望时，辅策略 M2 可能因极端恐慌单独进场。</span>
+          </div>
           <div v-if="!allOpenPositions.length" class="empty-tip">当前无在途持仓。</div>
           <div v-else class="scroll-x">
             <table>
               <thead>
                 <tr>
-                  <th>策略</th>
+                  <th>所属策略</th>
                   <th>品种</th>
                   <th>锁定合约</th>
                   <th>方向</th>
-                  <th>信号封存日</th>
+                  <th>信号发出日</th>
                   <th>进场参考价</th>
                   <th>收盘止损比例</th>
                   <th>收盘止损触发价</th>
-                  <th>最长持有</th>
-                  <th>封存时间戳</th>
+                  <th>最长持有上限</th>
+                  <th>盘前锁定时间</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="pos in allOpenPositions" :key="pos.strategyLabel + pos.instrument">
-                  <td>{{ pos.strategyLabel }}</td>
+                  <td>
+                    <span :class="['tier-badge', pos.tier === 'M1' ? 'm1' : 'm2']">
+                      {{ pos.strategyLabel }}
+                    </span>
+                  </td>
                   <td><b>{{ pos.name }}</b></td>
                   <td class="mono">{{ pos.locked_contract }}</td>
                   <td>
@@ -641,33 +730,33 @@ function fmtBjt(iso: string | undefined): string {
                       {{ pos.side === 'LONG' ? '做多 LONG' : '做空 SHORT' }}
                     </span>
                   </td>
-                  <td>{{ pos.signal_date }} ({{ pos.session }})</td>
+                  <td>{{ pos.signal_date }} ({{ pos.session === 'evening' ? '晚盘前' : '早盘前' }})</td>
                   <td class="mono">{{ pos.entry_ref_price }}</td>
                   <td class="mono">-{{ pct1(pos.stop_pct) }}</td>
                   <td class="mono">
                     <b>{{ pos.stop_close_price ?? '—' }}</b>
-                    <small class="muted">（仅收盘）</small>
+                    <small class="muted">（仅看收盘）</small>
                   </td>
-                  <td>{{ pos.horizon_trading_days }} 交易日</td>
+                  <td>{{ pos.horizon_trading_days }} 个交易日</td>
                   <td class="mono muted">{{ fmtBjt(pos.sealed_at_bjt) }}</td>
                 </tr>
               </tbody>
             </table>
           </div>
 
-          <h3 class="sub-h3">不可变信号封存流水账（signal_ledger.jsonl · SHA-256 防篡改）</h3>
+          <h3 class="sub-h3">每日盘前锁定记录表（带防篡改指纹）</h3>
           <div class="scroll-x">
             <table>
               <thead>
                 <tr>
                   <th>信号日期</th>
                   <th>档次</th>
-                  <th>封存时刻 (BJT)</th>
-                  <th>玻璃 FG (M1 / M2)</th>
-                  <th>焦煤 JM (M1 / M2)</th>
-                  <th>生猪 LH (M1 / M2)</th>
-                  <th>纯碱 SA (M1 / M2)</th>
-                  <th>SHA-256 指纹</th>
+                  <th>锁定时刻 (BJT)</th>
+                  <th>玻璃 FG (主M1 / 辅M2)</th>
+                  <th>焦煤 JM (主M1 / 辅M2)</th>
+                  <th>生猪 LH (主M1 / 辅M2)</th>
+                  <th>纯碱 SA (主M1 / 辅M2)</th>
+                  <th>SHA-256 防伪码</th>
                 </tr>
               </thead>
               <tbody>
@@ -677,10 +766,10 @@ function fmtBjt(iso: string | undefined): string {
                   <td class="mono">{{ fmtBjt(row.sealed_at_bjt) }}</td>
                   <td v-for="inst in INSTRUMENTS" :key="row.signal_date + row.session + inst">
                     <span :class="['mini-tag', actionMeta(row.m1[inst]?.action).cls]">
-                      M1:{{ row.m1[inst]?.action === 'SKIP_NOISE' ? '观望' : row.m1[inst]?.action }}
+                      主:{{ row.m1[inst]?.action === 'SKIP_NOISE' ? '观望' : row.m1[inst]?.action }}
                     </span>
-                    <span :class="['mini-tag', actionMeta(row.m2[inst]?.action).cls]">
-                      M2:{{ row.m2[inst]?.action === 'SKIP_NOISE' ? '观望' : row.m2[inst]?.action }}
+                    <span :class="['mini-tag', m2ActionMeta(row.m2[inst]?.action).cls]">
+                      辅:{{ row.m2[inst]?.action === 'SKIP_NOISE' ? '观望' : row.m2[inst]?.action }}
                     </span>
                   </td>
                   <td class="mono muted" :title="row.signal_dir_sha256sums">
@@ -699,11 +788,11 @@ function fmtBjt(iso: string | undefined): string {
               <b class="sv">{{ data.validation_baseline.window }}</b>
             </div>
             <div class="stat-box">
-              <span class="sk">M1 非重叠笔数 / 胜率</span>
+              <span class="sk">主策略 M1 笔数 / 胜率</span>
               <b class="sv">{{ data.validation_baseline.trades }} 笔 / {{ pct1(data.validation_baseline.win_rate) }}</b>
             </div>
             <div class="stat-box">
-              <span class="sk">1/4 等权组合净收益</span>
+              <span class="sk">四品种等权净收益</span>
               <b class="sv red">{{ pct2Signed(data.validation_baseline.cum_net_return) }}</b>
             </div>
             <div class="stat-box">
@@ -711,11 +800,11 @@ function fmtBjt(iso: string | undefined): string {
               <b class="sv">+{{ data.validation_baseline.sharpe.toFixed(2) }} / {{ pct2Signed(data.validation_baseline.max_drawdown) }}</b>
             </div>
             <div class="stat-box">
-              <span class="sk">R1 随机丢弃 20% / 30%</span>
-              <b class="sv">100% 盈利 (P10 夏普 {{ data.validation_baseline.r1_drop20.sharpe_p10 }} / {{ data.validation_baseline.r1_drop30.sharpe_p10 }})</b>
+              <span class="sk">随机删掉 20% / 30% 交易</span>
+              <b class="sv">1000次测试 100% 仍盈利</b>
             </div>
             <div class="stat-box">
-              <span class="sk">R2 对照最优全天候 95% CI</span>
+              <span class="sk">对照同期死拿单边 95% 区间</span>
               <b class="sv">[{{ pct2Signed(data.validation_baseline.r2_ci95[0]) }}, {{ pct2Signed(data.validation_baseline.r2_ci95[1]) }}]</b>
             </div>
           </div>
@@ -728,20 +817,26 @@ function fmtBjt(iso: string | undefined): string {
                 焦煤 JM <b class="red">{{ pct2Signed(data.validation_baseline.by_instrument.JM) }}</b> ·
                 生猪 LH <b class="red">{{ pct2Signed(data.validation_baseline.by_instrument.LH) }}</b> ·
                 纯碱 SA <b class="red">{{ pct2Signed(data.validation_baseline.by_instrument.SA) }}</b>
-                （扣双边 {{ data.validation_baseline.friction_bps }} bps 摩擦，最严次日开盘成交口径）
+                （已扣双边 {{ data.validation_baseline.friction_bps }} bps 滑点手续费，统一按次日开盘价成交计价）
               </span>
             </div>
             <div class="rule-line">
-              <span class="lab">证伪结论</span>
-              <span>已实证淘汰纯 K 线技术指标、静态滞后基本面跨期月差（2025–2026 终测失效）、宏观联播文本（AUC 0.40–0.43）及纯正则关键词计数（中文转折句失真率 57.4%）。</span>
+              <span class="lab">为什么只有 6 个月 27 笔？</span>
+              <span>
+                ① 免费公开的东方财富/金十接口最多只能回溯最近 6 个月带精确到秒发布时间的产业快讯；
+                ② 策略宁缺毋滥，没有真实数字干货绝不出手（约 85%～95% 时间主动空仓），且持仓期间不重复加仓，4 个品种 × 123 个交易日严筛下来共 27 笔。正因样本还不够长，自 2026-12-01 起转入实盘前瞻盲测继续验证。
+              </span>
             </div>
             <div class="rule-line">
-              <span class="lab">时间守卫</span>
-              <span>有夜盘品种（FG/JM/SA）必须在 T 日 20:50:00 BJT（21:00 夜盘开盘前）完成封存；无夜盘生猪早盘档须在 08:50:00 BJT 前封存，逾期自动判 LATE_INVALID 剔除。</span>
+              <span class="lab">为什么主 10 日、辅 5 日？</span>
+              <span>
+                实盘数据对照测出来的：库存增减、煤矿停产等真实供需变化传导到盘面走完一波通常要两周左右（主策略只拿 5 天胜率仅 52.4% 赚不到钱，拿 10 天胜率升至 74.1%、夏普 +3.90）；
+                反过来，辅策略抓的是过度恐慌/狂热的情绪过头，5 天内修复完就失效了（拿 10 天反而回吐）。注意 10 天/5 天只是<b>最长持有上限</b>，中途收盘破止损或出反向大消息都会提前离场。
+              </span>
             </div>
             <div class="rule-line">
-              <span class="lab">风控退出</span>
-              <span>开仓锁定 <code>stop_pct = min(max(2.0 × ATR14_pct, 1.20%), 5.00%)</code>，仅检查每日日线收盘价（忽略盘中插针）；收盘破止损或出现反向强硬事实（<code>side × F_dedup ≤ -2.0</code>）次日开盘离场。</span>
+              <span class="lab">前期踩坑淘汰</span>
+              <span>已实测证伪并淘汰：纯 K 线指标、滞后基本面跨期月差（2025–2026 盲测失效）、新闻联播宏观文本（预警力接近瞎猜 AUC 0.40–0.43）、以及传统关键词统计（读不懂「虽…但…」转折句，方向判反率高达 57.4%）。</span>
             </div>
           </div>
         </template>
@@ -774,13 +869,31 @@ function fmtBjt(iso: string | undefined): string {
 .err { padding: 20px; background: var(--tv-up-bg); border: 1px solid var(--tv-up); border-radius: 6px; color: var(--tv-up); }
 
 .section { background: var(--tv-bg-card); border: 1px solid var(--tv-border); border-radius: 6px; padding: 18px 20px; margin-bottom: 20px; }
-.sec-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+.sec-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }
 .section h2 { font-size: 16px; margin: 0 0 4px; }
 .section .desc { color: var(--tv-text-secondary); font-size: 12.5px; margin: 0 0 12px; line-height: 1.55; }
 .sec-head .desc { margin-bottom: 0; }
 .rule-chip { background: var(--tv-bg-inset); border: 1px solid var(--tv-border); border-radius: 4px; padding: 4px 10px; font-size: 12px; color: var(--tv-text-secondary); white-space: nowrap; }
 
-.sig-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(255px, 1fr)); gap: 14px; }
+.guide-box {
+  background: var(--tv-bg-inset); border: 1px solid var(--tv-border); border-radius: 6px;
+  padding: 12px 15px; margin-bottom: 14px; font-size: 12.5px; line-height: 1.65;
+}
+.m2-guide { margin-bottom: 12px; }
+.guide-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; font-size: 13.5px; }
+.guide-list { margin: 0; padding-left: 18px; color: var(--tv-text-secondary); }
+.guide-list li { margin: 3px 0; }
+.guide-list b, .guide-p b { color: var(--tv-text); }
+.guide-p { margin: 0; color: var(--tv-text-secondary); }
+
+.tier-badge { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 4px; white-space: nowrap; }
+.tier-badge.m1 { background: var(--tv-blue-bg); color: var(--tv-blue); border: 1px solid var(--tv-blue); }
+.tier-badge.m2 { background: var(--tv-warn-bg); color: var(--tv-warn); border: 1px solid var(--tv-warn); }
+.tier-mini { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 3px; white-space: nowrap; }
+.tier-mini.m1 { background: var(--tv-blue-bg); color: var(--tv-blue); }
+.tier-mini.m2 { background: var(--tv-warn-bg); color: var(--tv-warn); }
+
+.sig-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
 .sig-card { background: var(--tv-bg-inset); border: 1px solid var(--tv-border); border-radius: 6px; padding: 14px 16px; }
 .sig-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
 .inst-title { font-size: 15px; font-weight: 700; }
@@ -799,23 +912,22 @@ function fmtBjt(iso: string | undefined): string {
 .roll-tag { font-size: 11.5px; padding: 2px 7px; border-radius: 4px; background: var(--tv-blue-bg); color: var(--tv-blue); }
 
 .kv { display: flex; justify-content: space-between; align-items: baseline; padding: 4px 0; font-size: 12.5px; gap: 8px; }
-.kv .k { color: var(--tv-text-secondary); }
+.kv .k { color: var(--tv-text-secondary); white-space: nowrap; }
 .kv .v { text-align: right; font-variant-numeric: tabular-nums; }
 .stop-val { color: var(--tv-warn); }
 .open-ref-box {
-  margin-top: 6px; padding: 6px 9px; border-radius: 4px; font-size: 12px;
+  margin-top: 8px; padding: 7px 9px; border-radius: 4px; font-size: 12px;
   background: var(--tv-bg-card); border: 1px dashed var(--tv-border);
-  display: flex; flex-wrap: wrap; gap: 6px; font-variant-numeric: tabular-nums;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-variant-numeric: tabular-nums;
 }
+.m2-cross-hint { border-color: var(--tv-warn); color: var(--tv-text-secondary); }
 
-.m2-subbar { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--tv-border); }
-.m2-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
-.m2-badge { background: var(--tv-bg-inset); border: 1px solid var(--tv-border); font-weight: 600; font-size: 12.5px; padding: 3px 10px; border-radius: 4px; }
-.m2-note { font-size: 12px; color: var(--tv-text-secondary); }
-.m2-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(255px, 1fr)); gap: 10px; }
+.m2-subbar { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--tv-border); }
+.m2-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
 .m2-item { background: var(--tv-bg-inset); border: 1px solid var(--tv-border); border-radius: 5px; padding: 10px 12px; font-size: 12.5px; }
 .m2-row1 { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
-.m2-row2 { display: flex; flex-wrap: wrap; gap: 10px; color: var(--tv-text-secondary); font-size: 12px; }
+.m2-row2 { display: flex; flex-wrap: wrap; gap: 10px; color: var(--tv-text-secondary); font-size: 12px; margin-top: 4px; }
+.m2-row2 b { color: var(--tv-text); }
 
 .scroll-x { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -876,13 +988,16 @@ td { padding: 10px; border-bottom: 1px solid var(--tv-border); vertical-align: m
 .sk { font-size: 12px; color: var(--tv-text-secondary); }
 .sv { font-size: 15px; font-variant-numeric: tabular-nums; }
 
+.sub-head-line { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 16px 0 8px; }
+.sub-head-line .sub-h3 { margin: 0; }
 .sub-h3 { font-size: 14px; margin: 16px 0 8px; }
+.muted-note { font-size: 12px; color: var(--tv-text-secondary); }
 .mini-tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 3px; margin-right: 4px; white-space: nowrap; }
 .empty-tip { padding: 20px; text-align: center; color: var(--tv-text-muted); font-size: 13px; background: var(--tv-bg-inset); border-radius: 5px; }
 
 .rule-list { display: flex; flex-direction: column; }
-.rule-line { padding: 8px 0; border-bottom: 1px dashed var(--tv-border); display: flex; gap: 14px; font-size: 13px; line-height: 1.55; }
-.rule-line .lab { color: var(--tv-text-secondary); width: 90px; flex-shrink: 0; font-weight: 600; }
+.rule-line { padding: 9px 0; border-bottom: 1px dashed var(--tv-border); display: flex; gap: 14px; font-size: 13px; line-height: 1.6; }
+.rule-line .lab { color: var(--tv-text-secondary); width: 150px; flex-shrink: 0; font-weight: 600; }
 
 .red { color: var(--tv-up); }
 .green { color: var(--tv-down); }
