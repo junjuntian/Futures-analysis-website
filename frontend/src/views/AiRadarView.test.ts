@@ -1,0 +1,209 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import AiRadarView from './AiRadarView.vue'
+
+/** 夹具严格照抄 ops/sync_v03_ai_radar.py 对 2026-12-01 真实封存产物的输出形状。 */
+const SAMPLE_RADAR = {
+  schema: 'v03_website_radar_v1',
+  generated_at_bjt: '2026-12-02T00:15:00+08:00',
+  protocol_version: 'V03-LIVE-P2',
+  protocol_sha256: 'd4b8ca5fa00902d534b95fb5ba856bb3dfae81f80fbdb16bc357ab7d5b9febae',
+  runner_status: {
+    status: 'SEALED_OK',
+    date: '2026-12-01',
+    session: 'evening',
+    updated_at_bjt: '2026-12-01T20:00:32+08:00'
+  },
+  latest_signal: {
+    signal_date: '2026-12-01',
+    session: 'evening',
+    seal_deadline_bjt: '2026-12-01T20:50:00+08:00',
+    sealed_at_bjt: '2026-12-01T20:00:32+08:00',
+    archive_sha256sums_hash: '3e9812454daf14f2fcaaee424138466cfaa5b6954438b900',
+    labeled_item_count: 3,
+    strategies: {
+      'V03-M1-FundTrend-H10': {
+        FG: {
+          action: 'SKIP_NOISE', side: 0, score: 0, n_items: 1, n_fresh_clusters: 0,
+          locked_contract: 'FG2703', raw_top_contract: 'FG2701', roll_protected: true,
+          stop_pct_close_only: 0.05, pos60: 0.3667, fund_bull_pct: 0.7308, inv_surprise_z: 0.212,
+          exit_alert: null, horizon_trading_days: 10
+        },
+        JM: {
+          action: 'LONG', side: 1, score: 1, n_items: 4, n_fresh_clusters: 2,
+          locked_contract: 'JM2705', raw_top_contract: 'JM2701', roll_protected: true,
+          stop_pct_close_only: 0.05, pos60: 0.5106, fund_bull_pct: 0.1538, inv_surprise_z: -0.2776,
+          exit_alert: null, horizon_trading_days: 10
+        },
+        LH: {
+          action: 'SKIP_FLOOR_GUARD', side: 0, score: -1.1, n_items: 6, n_fresh_clusters: 2,
+          locked_contract: 'LH2703', raw_top_contract: 'LH2703', roll_protected: false,
+          stop_pct_close_only: 0.05, pos60: 0.1203, fund_bull_pct: 0.11, inv_surprise_z: -0.0117,
+          exit_alert: null, horizon_trading_days: 10
+        },
+        SA: {
+          action: 'LONG', side: 1, score: 2.0, n_items: 4, n_fresh_clusters: 2,
+          locked_contract: 'SA2705', raw_top_contract: 'SA2701', roll_protected: true,
+          stop_pct_close_only: 0.0414, pos60: 0.3478, fund_bull_pct: 0.6058, inv_surprise_z: 0.85,
+          exit_alert: null, horizon_trading_days: 10
+        }
+      },
+      'V03-M2-CrowdRev-H5': {
+        FG: { action: 'SKIP_NOISE', side: 0, score: 0, locked_contract: 'FG2703', stop_pct_close_only: 0.05, pos60: 0.3667, fund_bull_pct: 0.7308, inv_surprise_z: 0.212 },
+        JM: { action: 'SKIP_NOISE', side: 0, score: 0, locked_contract: 'JM2705', stop_pct_close_only: 0.05, pos60: 0.5106, fund_bull_pct: 0.1538, inv_surprise_z: -0.2776 },
+        LH: { action: 'LONG', side: 1, score: -2.0, locked_contract: 'LH2703', stop_pct_close_only: 0.05, pos60: 0.1203, fund_bull_pct: 0.11, inv_surprise_z: -0.0117 },
+        SA: { action: 'SKIP_NOISE', side: 0, score: -1.0, locked_contract: 'SA2705', stop_pct_close_only: 0.0414, pos60: 0.3478, fund_bull_pct: 0.6058, inv_surprise_z: 0.85 }
+      }
+    },
+    labeled_items: [
+      {
+        id: 'F001', source: 'eastmoney_tier1', published_at_bjt: '2026-12-01 06:50:16',
+        inst: 'LH', title: '宏观展望标题', text: '无量化硬事实但含转折句',
+        f: 1, e: 0, c: 0, t: 1
+      },
+      {
+        id: 'F012', source: 'jin10_core_4var', published_at_bjt: '2026-12-01 08:19:33',
+        inst: 'SA', title: '隆众纯碱库存下降', text: '国内纯碱厂家总库存145.14万吨，较上周四下降2.17万吨',
+        f: 1, e: 1, c: 0, t: 0
+      },
+      {
+        id: 'F014', source: 'jin10_core_4var', published_at_bjt: '2026-12-01 16:10:44',
+        inst: 'LH', title: '生猪旺季但出栏基数高', text: '处于需求旺季，但前期触底反弹后供应后置压力仍在',
+        f: -1, e: 1, c: 0, t: 1
+      }
+    ]
+  },
+  open_positions: {
+    'V03-M1-FundTrend-H10': [
+      {
+        instrument: 'SA', name: '纯碱 SA', signal_date: '2026-12-01', session: 'evening',
+        side: 'LONG', locked_contract: 'SA2705', entry_ref_price: 1020.0,
+        stop_pct: 0.0414, stop_close_price: 977.77, horizon_trading_days: 10,
+        sealed_at_bjt: '2026-12-01T20:00:32+08:00'
+      }
+    ],
+    'V03-M2-CrowdRev-H5': [
+      {
+        instrument: 'LH', name: '生猪 LH', signal_date: '2026-12-01', session: 'evening',
+        side: 'LONG', locked_contract: 'LH2703', entry_ref_price: 9435.0,
+        stop_pct: 0.05, stop_close_price: 8963.25, horizon_trading_days: 5,
+        sealed_at_bjt: '2026-12-01T20:00:32+08:00'
+      }
+    ]
+  },
+  forward_score: {
+    start_date: '2026-12-01',
+    trading_days_available: 0,
+    strategies: {
+      'V03-M1-FundTrend-H10': {
+        matured_trades: 0, pending_unmatured: 0, late_invalid_rejected: 0,
+        close_stop_triggered: 0, exec_constrained_count: 0, skip_rate: 0,
+        win_rate_5bps: 0, cum_5bps: 0, worst_trade_5bps: 0, sharpe_5bps: 0, trades_sample: []
+      },
+      'V03-M2-CrowdRev-H5': {
+        matured_trades: 0, pending_unmatured: 0, late_invalid_rejected: 0,
+        close_stop_triggered: 0, exec_constrained_count: 0, skip_rate: 0,
+        win_rate_5bps: 0, cum_5bps: 0, worst_trade_5bps: 0, sharpe_5bps: 0, trades_sample: []
+      }
+    }
+  },
+  ledger_history: [
+    {
+      signal_date: '2026-12-01',
+      session: 'evening',
+      sealed_at_bjt: '2026-12-01T20:00:32+08:00',
+      protocol_version: 'V03-LIVE-P2',
+      signal_dir_sha256sums: 'e0ce210f419516b1da54f39b912e98d62347ca7dd43fcd23e5f320bfe88e4c84',
+      m1: {
+        FG: { action: 'SKIP_NOISE', locked_contract: 'FG2703', score: 0, stop_pct_close_only: 0.05 },
+        JM: { action: 'LONG', locked_contract: 'JM2705', score: 1, stop_pct_close_only: 0.05 },
+        LH: { action: 'SKIP_FLOOR_GUARD', locked_contract: 'LH2703', score: -1.1, stop_pct_close_only: 0.05 },
+        SA: { action: 'LONG', locked_contract: 'SA2705', score: 2.0, stop_pct_close_only: 0.0414 }
+      },
+      m2: {
+        FG: { action: 'SKIP_NOISE', locked_contract: 'FG2703', score: 0, stop_pct_close_only: 0.05 },
+        JM: { action: 'SKIP_NOISE', locked_contract: 'JM2705', score: 0, stop_pct_close_only: 0.05 },
+        LH: { action: 'LONG', locked_contract: 'LH2703', score: -2.0, stop_pct_close_only: 0.05 },
+        SA: { action: 'SKIP_NOISE', locked_contract: 'SA2705', score: -1.0, stop_pct_close_only: 0.0414 }
+      }
+    }
+  ],
+  ledger_total_entries: 1,
+  validation_baseline: {
+    window: '2026-06-01 ~ 2026-11-27',
+    trading_days: 123,
+    friction_bps: 5,
+    trades: 27,
+    long_trades: 6,
+    short_trades: 21,
+    win_rate: 0.7407,
+    cum_net_return: 0.1755,
+    sharpe: 3.9,
+    max_drawdown: -0.0174,
+    worst_trade: -0.0593,
+    by_instrument: { FG: 0.138, JM: 0.1593, LH: 0.1852, SA: 0.2195 },
+    r1_drop20: { pct_pos: 1.0, sharpe_p10: 2.67 },
+    r1_drop30: { pct_pos: 1.0, sharpe_p10: 2.29 },
+    r2_ci95: [-0.0115, 0.0327] as [number, number],
+    forward_blind_start: '2026-12-01',
+    disclaimer: '历史验证仅基于 6 个月 27 笔样本；自 2026-12-01 起进入零后视镜真实未来前瞻盲测期。'
+  }
+}
+
+describe('AiRadarView', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => SAMPLE_RADAR
+    }) as Response))
+  })
+
+  it('渲染四大核心板块:主辅双策略看板、三维估值温度计、硬事实流过滤与前瞻账本', async () => {
+    const w = mount(AiRadarView)
+    await flushPromises()
+    const t = w.text()
+
+    // 协议、合规封存与风险边界声明
+    expect(t).toContain('V03-LIVE-P2')
+    expect(t).toContain('盘前合规封存')
+    expect(t).toContain('零后视镜真实未来前瞻盲测期')
+
+    // 板块 1:M1 主看板(换月保护、收盘止损参考价) + M2 副栏(生猪恐慌逆向做多)
+    expect(t).toContain('SA2705')
+    expect(t).toContain('已换月 · 避开 SA2701')
+    expect(t).toContain('-4.1%')
+    expect(t).toContain('977.77')
+    expect(t).toContain('恐慌逆向做多 LONG')
+    expect(t).toContain('8963.25')
+
+    // 板块 2:双地板保护与季节性预期差
+    expect(t).toContain('双地板保护 · 禁一般追空')
+    expect(t).toContain('+0.85σ')
+
+    // 板块 3:默认只展示 e=1 硬事实(2条),不含 e=0 的宏观展望标题;含中文转折标签
+    expect(t).toContain('隆众纯碱库存下降')
+    expect(t).toContain('中文转折已消解 (t=1)')
+    expect(t).not.toContain('宏观展望标题')
+
+    // 切换到「全部快讯」后显示 e=0 条目
+    await w.get('[data-testid="btn-all-items"]').trigger('click')
+    expect(w.text()).toContain('宏观展望标题')
+
+    // 板块 4:不可变流水账指纹与切换研发基准
+    expect(t).toContain('e0ce210f4195')
+    await w.findAll('.tab')[1].trigger('click')
+    expect(w.text()).toContain('+17.55%')
+    expect(w.text()).toContain('57.4%')
+    w.unmount()
+  })
+
+  it('静态 JSON 读取失败时显示明确错误提示而非白屏', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 }) as Response))
+    const w = mount(AiRadarView)
+    await flushPromises()
+    expect(w.find('.err').exists()).toBe(true)
+    expect(w.text()).toContain('HTTP 404')
+    w.unmount()
+  })
+})

@@ -20,6 +20,7 @@ export const router = createRouter({
     // 到席位页的那个子页，运营者存的书签不至于落到 404。
     { path: '/seats/net-position', redirect: '/seats?tab=building' },
     { path: '/smart-money-view', component: () => import('./views/SmartMoneyView.vue') },
+    { path: '/ai-radar', component: () => import('./views/AiRadarView.vue') },
     // /sessions 与 /system 已退役:登录设备收进右上角账号菜单,
     // 服务健康并进总览页页脚。老书签落到 404,不再静默重定向。
     { path: '/:pathMatch(.*)*', component: NotFoundView }
