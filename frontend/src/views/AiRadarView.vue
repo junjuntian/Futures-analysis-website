@@ -92,6 +92,31 @@ interface ForwardStrategyScore {
   trades_sample: MaturedTradeItem[]
 }
 
+type SeatTier = 'RESONANCE_BOOST' | 'CONFLICT_TRIM' | 'UNLOAD_TRIM' | 'NEUTRAL_STANDARD' | 'OBSERVE_ONLY'
+
+interface SeatOverlayRow {
+  tier: SeatTier
+  roster: string[]
+  seat_data_date: string | null
+  seat_lag_days: number | null
+  net_grp: number | null
+  grp_side: number | null
+  flow_z: number | null
+  level_pct: number | null
+  unload_pct: number | null
+  cal_hedge_ratio: number | null
+}
+
+interface ShadowScore {
+  matured_trades: number
+  cum_5bps: number
+  cum_5bps_raw: number
+  sharpe_5bps: number
+  max_drawdown_5bps: number
+  weighted_trades: number
+  fallback_unit_trades: number
+}
+
 interface LedgerSummaryItem {
   signal_date: string
   session: string
@@ -121,13 +146,21 @@ interface RadarPayload {
     archive_sha256sums_hash: string
     labeled_item_count: number
     strategies: Record<string, Record<InstCode, StrategySignalItem>>
+    smart_money_overlay?: {
+      seat_sync_degraded: boolean
+      by_instrument: Partial<Record<InstCode, SeatOverlayRow>>
+    } | null
     labeled_items: LabeledNewsItem[]
   }
   open_positions: Record<string, OpenPositionItem[]>
   forward_score: {
     start_date: string
     trading_days_available: number
-    strategies: Record<string, ForwardStrategyScore>
+    strategies: {
+      'V03-M1-FundTrend-H10'?: ForwardStrategyScore
+      'V03-M2-CrowdRev-H5'?: ForwardStrategyScore
+      'V03-M1-SeatTiered-Shadow'?: ShadowScore
+    }
   } | null
   ledger_history: LedgerSummaryItem[]
   ledger_total_entries: number
@@ -222,6 +255,24 @@ const filteredItems = computed(() => {
 
 const m1Score = computed(() => data.value?.forward_score?.strategies[M1_KEY] ?? null)
 const m2Score = computed(() => data.value?.forward_score?.strategies[M2_KEY] ?? null)
+const shadowScore = computed(() =>
+  data.value?.forward_score?.strategies['V03-M1-SeatTiered-Shadow']
+)
+const seatOverlay = computed(() => data.value?.latest_signal.smart_money_overlay)
+const seatTierLabels: Record<SeatTier, string> = {
+  RESONANCE_BOOST: '共振确认 · 建议 1.25x',
+  CONFLICT_TRIM: '方向分歧 · 建议 0.50x 轻仓',
+  UNLOAD_TRIM: '高位卸仓 · 建议 0.50x 轻仓',
+  NEUTRAL_STANDARD: '资金中性 · 建议 1.00x 标准仓',
+  OBSERVE_ONLY: '观望'
+}
+
+const seatPercent = (value: number | null) => value == null ? '—' : pct1(value)
+function seatNet(row: SeatOverlayRow): string {
+  if (row.net_grp == null) return '净仓未知'
+  const direction = row.net_grp > 0 ? '净多' : row.net_grp < 0 ? '净空' : '净仓'
+  return `${direction} ${Math.abs(row.net_grp).toLocaleString('zh-CN')} 手`
+}
 
 function actionMeta(action: string | undefined): { label: string; cls: string } {
   switch (action) {
@@ -413,6 +464,7 @@ function fmtBjt(iso: string | undefined): string {
               <b>④ 止损只看收盘价、最多亏 5%</b>：盘中上下插针洗盘不管，<b>只看每天下午 15:00 收盘价</b>；收盘浮亏超止损线（最多不超过 5%）或爆出反向重大干货，次日开盘离场；否则最多拿满 10 个交易日平仓。
             </li>
           </ul>
+          <p class="guide-p">把同一品种所有月份的合约多空相抵，再加总四家席位的净仓。结果用于对照纸面仓位轻重，开平仓沿用原策略规则。</p>
         </div>
 
         <div class="sig-grid">
@@ -468,6 +520,26 @@ function fmtBjt(iso: string | undefined): string {
             <div v-else class="kv">
               <span class="k">持仓上限</span>
               <span class="v muted">开仓后最长拿 {{ m1Map[inst]?.horizon_trading_days ?? 10 }} 个交易日</span>
+            </div>
+            <div class="seat-overlay">
+              <b>4 家聪明钱 · 全品种轧差</b>
+              <template v-for="row in [seatOverlay?.by_instrument[inst]]" :key="inst">
+                <template v-if="row">
+                  <span :class="['seat-tier', row.tier]">
+                    {{ seatTierLabels[row.tier] }}{{ row.tier === 'OBSERVE_ONLY' ? ' · ' + seatNet(row) : '' }}
+                  </span>
+                  <div v-if="row.tier !== 'OBSERVE_ONLY'">{{ seatNet(row) }}</div>
+                  <div>5 日资金流 Z {{ row.flow_z?.toFixed(2) ?? '—' }} · 水位 {{ seatPercent(row.level_pct) }} · 卸仓 {{ seatPercent(row.unload_pct) }} · 跨月对冲 {{ seatPercent(row.cal_hedge_ratio) }}</div>
+                  <div class="muted-note">
+                    榜单 {{ row.seat_data_date ?? '暂无' }}
+                    <span v-if="data.latest_signal.session === 'morning'"> · 早盘仅用前一交易日及以前</span>
+                    <span v-if="seatOverlay?.seat_sync_degraded"> · 同步降级</span>
+                    <span v-if="row.seat_lag_days"> · 滞后 {{ row.seat_lag_days }} 个交易日</span>
+                    <br />{{ row.roster.join('、') }}
+                  </div>
+                </template>
+                <span v-else class="muted-note">{{ seatOverlay ? '本品种暂无席位数据' : '本封存批次早于聪明钱附加层上线' }}</span>
+              </template>
             </div>
           </div>
         </div>
@@ -663,6 +735,20 @@ function fmtBjt(iso: string | undefined): string {
         </div>
 
         <template v-if="ledgerTab === 'forward'">
+          <div v-if="shadowScore" class="seat-score-compare">
+            <div class="stat-box">
+              <b>主策略 M1（等权 1.0x）</b>
+              <span>结算 {{ m1Score?.matured_trades ?? 0 }} 笔</span>
+              <span v-if="m1Score?.matured_trades">净收益 {{ pct2Signed(m1Score.cum_5bps) }} · 夏普 {{ m1Score.sharpe_5bps.toFixed(2) }}</span>
+              <span v-else>待首笔平仓</span>
+            </div>
+            <div class="stat-box">
+              <b>影子对照：M1 + 聪明钱分级仓位（G2b）</b>
+              <span>结算 {{ shadowScore.matured_trades }} 笔 · 封存权重 {{ shadowScore.weighted_trades }} 笔 · 缺权重按 1.0x {{ shadowScore.fallback_unit_trades }} 笔</span>
+              <span v-if="shadowScore.matured_trades">归一化净收益 {{ pct2Signed(shadowScore.cum_5bps) }} · 原始净收益 {{ pct2Signed(shadowScore.cum_5bps_raw) }} · 夏普 {{ shadowScore.sharpe_5bps.toFixed(2) }} · 回撤 {{ pct2Signed(shadowScore.max_drawdown_5bps) }}</span>
+              <span v-else>待首笔平仓</span>
+            </div>
+          </div>
           <div class="stat-strip">
             <div class="stat-box">
               <span class="sk">当前在途持仓（M1+M2合计）</span>
@@ -846,6 +932,12 @@ function fmtBjt(iso: string | undefined): string {
 </template>
 
 <style scoped>
+.seat-overlay { display: grid; gap: 5px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--tv-border); }
+.seat-tier { justify-self: start; border-radius: 4px; padding: 3px 7px; background: var(--tv-surface); }
+.seat-tier.RESONANCE_BOOST { color: #a84321; background: #fff0dc; }
+.seat-tier.CONFLICT_TRIM, .seat-tier.UNLOAD_TRIM { color: #835200; background: #fff4d2; }
+.seat-score-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 10px; margin-bottom: 12px; }
+.seat-score-compare .stat-box { display: grid; gap: 4px; }
 .ai-radar h1 { font-size: 26px; font-weight: 700; margin: 0 0 6px; }
 .sub { color: var(--tv-text-secondary); margin: 0; font-size: 13.5px; }
 .head-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }

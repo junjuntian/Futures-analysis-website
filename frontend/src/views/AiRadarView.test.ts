@@ -167,6 +167,7 @@ describe('AiRadarView', () => {
     // 通俗规则与合规封存
     expect(t).toContain('V03-LIVE-P2')
     expect(t).toContain('开盘前已锁定信号')
+    expect(t).toContain('本封存批次早于聪明钱附加层上线')
     expect(t).toContain('供需干货顺势波段')
     expect(t).toContain('市场极端情绪反手短线')
 
@@ -197,6 +198,56 @@ describe('AiRadarView', () => {
     await w.findAll('.tab')[1].trigger('click')
     expect(w.text()).toContain('为什么只有 6 个月 27 笔？')
     expect(w.text()).toContain('为什么主 10 日、辅 5 日？')
+    w.unmount()
+  })
+
+  it('显示四品种附加分级、早盘滞后与独立影子结算', async () => {
+    const row = {
+      roster: ['海通期货', '东证期货', '金瑞期货', '华泰期货'],
+      seat_data_date: '2026-12-01', seat_lag_days: 1, net_grp: -12345, grp_side: -1,
+      flow_z: -0.82, level_pct: 0.45, unload_pct: 0.27, cal_hedge_ratio: 0.14,
+    }
+    const payload = {
+      ...SAMPLE_RADAR,
+      latest_signal: {
+        ...SAMPLE_RADAR.latest_signal,
+        session: 'morning',
+        smart_money_overlay: {
+          seat_sync_degraded: true,
+          by_instrument: {
+            FG: { ...row, tier: 'RESONANCE_BOOST' },
+            JM: { ...row, tier: 'UNLOAD_TRIM' },
+            LH: { ...row, tier: 'OBSERVE_ONLY', net_grp: 123 },
+            SA: { ...row, tier: 'CONFLICT_TRIM' },
+          },
+        },
+      },
+      forward_score: {
+        ...SAMPLE_RADAR.forward_score,
+        strategies: {
+          ...SAMPLE_RADAR.forward_score.strategies,
+          'V03-M1-SeatTiered-Shadow': {
+            matured_trades: 2, cum_5bps: 0.0123, cum_5bps_raw: 0.01, sharpe_5bps: 1.12,
+            max_drawdown_5bps: -0.005, weighted_trades: 1, fallback_unit_trades: 1,
+          },
+        },
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload }) as Response))
+    const w = mount(AiRadarView)
+    await flushPromises()
+    expect(w.findAll('.seat-overlay')).toHaveLength(4)
+    expect(w.get('.RESONANCE_BOOST').text()).toContain('共振确认 · 建议 1.25x')
+    expect(w.get('.UNLOAD_TRIM').text()).toContain('高位卸仓 · 建议 0.50x')
+    expect(w.get('.CONFLICT_TRIM').text()).toContain('方向分歧 · 建议 0.50x')
+    expect(w.get('.OBSERVE_ONLY').text()).toContain('观望 · 净多 123 手')
+    expect(w.text()).toContain('早盘仅用前一交易日及以前')
+    expect(w.text()).toContain('同步降级')
+    const score = w.get('.seat-score-compare').text()
+    expect(score).toContain('主策略 M1（等权 1.0x）')
+    expect(score).toContain('影子对照：M1 + 聪明钱分级仓位（G2b）')
+    expect(score).toContain('归一化净收益 +1.23%')
+    expect(score).toContain('缺权重按 1.0x 1 笔')
     w.unmount()
   })
 

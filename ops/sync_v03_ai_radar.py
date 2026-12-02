@@ -48,6 +48,13 @@ VALIDATION_BASELINE = {
     "r1_drop30": {"pct_pos": 1.0, "sharpe_p10": 2.29},
     "r2_ci95": [-0.0115, 0.0327],
     "forward_blind_start": "2026-12-01",
+    "seat_overlay_pilot": {
+        "method": "S_EFF", "k": 4, "pit": "PIT_REAL", "friction_bps": 5,
+        "g0": {"trades": 27, "win_rate": 0.7407, "cum_5bps": 0.1755, "sharpe_5bps": 3.895},
+        "g2a": {"trades": 13, "win_rate": 0.8462, "sharpe_5bps": 4.507},
+        "g2b": {"trades": 27, "cum_5bps_raw": 0.1866, "cum_5bps": 0.2143, "sharpe_5bps": 4.001},
+        "note": "27 笔历史小样本。只读仓位分级参考，不改变 M1/M2 开平仓。",
+    },
     "disclaimer": "历史验证仅基于 2026-06~11 共 6 个月 27 笔样本；自 2026-12-01 起进入零后视镜真实未来前瞻盲测期。本页面仅作产业硬事实语义解读与量化科研纸面跟踪，不构成任何投资建议。",
 }
 
@@ -124,16 +131,22 @@ def run_forward_scorer_readonly(v03_root: Path) -> dict | None:
             "/home/a6366/projects/futures-ai",
             "--",
             "python3",
+            "-B",
             "scripts/v03_forward_scorer.py",
         ]
         res = subprocess.run(cmd, capture_output=True, timeout=60, check=False)
     else:
-        cmd = [sys.executable, "scripts/v03_forward_scorer.py"]
+        cmd = [sys.executable, "-B", "scripts/v03_forward_scorer.py"]
         res = subprocess.run(cmd, cwd=str(v03_root), capture_output=True, timeout=60, check=False)
     out_txt = (res.stdout or b"").decode("utf-8", errors="replace").strip()
     if res.returncode != 0 or not out_txt:
         return None
     return json.loads(out_txt)
+
+
+def seat_fields(record: dict) -> dict:
+    return {key: record[key] for key in ("seat_tier", "seat_suggested_weight", "seat_data_date")
+            if key in record}
 
 
 def enrich_open_positions(open_ledger: dict) -> dict:
@@ -167,6 +180,7 @@ def enrich_open_positions(open_ledger: dict) -> dict:
                     "stop_close_price": stop_close_px,
                     "horizon_trading_days": pos.get("horizon_trading_days"),
                     "sealed_at_bjt": pos.get("sealed_at_bjt"),
+                    **seat_fields(pos),
                 })
         out[strat] = items
     return out
@@ -176,6 +190,7 @@ def summarize_ledger_row(row: dict) -> dict:
     strats = row.get("strategies", {})
     m1 = strats.get("V03-M1-FundTrend-H10", {})
     m2 = strats.get("V03-M2-CrowdRev-H5", {})
+    seat = (row.get("smart_money_overlay") or {}).get("by_instrument", {})
     return {
         "signal_date": row.get("signal_date"),
         "session": row.get("session"),
@@ -188,6 +203,7 @@ def summarize_ledger_row(row: dict) -> dict:
                 "locked_contract": m1.get(inst, {}).get("locked_contract"),
                 "score": m1.get(inst, {}).get("score", 0.0),
                 "stop_pct_close_only": m1.get(inst, {}).get("stop_pct_close_only"),
+                **seat_fields(seat.get(inst, {})),
             }
             for inst in INSTRUMENTS
         },
@@ -238,6 +254,7 @@ def build_payload(v03_root: Path) -> dict:
             "archive_sha256sums_hash": sig.get("archive_sha256sums_hash"),
             "labeled_item_count": sig.get("labeled_item_count", len(sig.get("labeled_items", []))),
             "strategies": sig.get("strategies", {}),
+            "smart_money_overlay": sig.get("smart_money_overlay"),
             "labeled_items": sig.get("labeled_items", []),
         },
         "open_positions": enrich_open_positions(open_raw),
