@@ -123,7 +123,14 @@ interface LedgerSummaryItem {
   sealed_at_bjt: string
   protocol_version: string
   signal_dir_sha256sums: string
-  m1: Record<InstCode, { action: string; locked_contract: string; score: number; stop_pct_close_only: number }>
+  m1: Record<InstCode, {
+    action: string
+    locked_contract: string
+    score: number
+    stop_pct_close_only: number
+    seat_tier?: SeatTier | null
+    seat_suggested_weight?: number | null
+  }>
   m2: Record<InstCode, { action: string; locked_contract: string; score: number; stop_pct_close_only: number }>
 }
 
@@ -272,6 +279,11 @@ function seatNet(row: SeatOverlayRow): string {
   if (row.net_grp == null) return '净仓未知'
   const direction = row.net_grp > 0 ? '净多' : row.net_grp < 0 ? '净空' : '净仓'
   return `${direction} ${Math.abs(row.net_grp).toLocaleString('zh-CN')} 手`
+}
+
+function sealedM3Label(row?: LedgerSummaryItem['m1'][InstCode]): string {
+  if (row?.seat_suggested_weight != null) return `${row.seat_suggested_weight.toFixed(2)}x`
+  return row?.seat_tier === 'OBSERVE_ONLY' ? '观察' : '未记录'
 }
 
 function actionMeta(action: string | undefined): { label: string; cls: string } {
@@ -436,9 +448,9 @@ function fmtBjt(iso: string | undefined): string {
       <section class="section">
         <div class="sec-head">
           <div>
-            <h2>一、每日盘前信号与收盘止损看板（主策略 + 辅策略）</h2>
+            <h2>一、每日盘前策略看板</h2>
             <p class="desc">
-              页面包含<b>两套独立运行的策略</b>：主策略抓「真实供需干货」做 10 日波段，辅策略抓「市场过度恐慌/狂热」反手做 5 日短线修复。
+              M1 供需顺势 · M2 情绪反手 · <a class="m3-link" href="#ai-radar-m3">M3 聪明钱策略</a>
             </p>
           </div>
           <span class="rule-chip">自动避开临近交割合约（只做距交割 ≥ 2 个月合约）</span>
@@ -464,7 +476,6 @@ function fmtBjt(iso: string | undefined): string {
               <b>④ 止损只看收盘价、最多亏 5%</b>：盘中上下插针洗盘不管，<b>只看每天下午 15:00 收盘价</b>；收盘浮亏超止损线（最多不超过 5%）或爆出反向重大干货，次日开盘离场；否则最多拿满 10 个交易日平仓。
             </li>
           </ul>
-          <p class="guide-p">把同一品种所有月份的合约多空相抵，再加总四家席位的净仓。结果用于对照纸面仓位轻重，开平仓沿用原策略规则。</p>
         </div>
 
         <div class="sig-grid">
@@ -521,26 +532,6 @@ function fmtBjt(iso: string | undefined): string {
               <span class="k">持仓上限</span>
               <span class="v muted">开仓后最长拿 {{ m1Map[inst]?.horizon_trading_days ?? 10 }} 个交易日</span>
             </div>
-            <div class="seat-overlay">
-              <b>4 家聪明钱 · 全品种轧差</b>
-              <template v-for="row in [seatOverlay?.by_instrument[inst]]" :key="inst">
-                <template v-if="row">
-                  <span :class="['seat-tier', row.tier]">
-                    {{ seatTierLabels[row.tier] }}{{ row.tier === 'OBSERVE_ONLY' ? ' · ' + seatNet(row) : '' }}
-                  </span>
-                  <div v-if="row.tier !== 'OBSERVE_ONLY'">{{ seatNet(row) }}</div>
-                  <div>5 日资金流 Z {{ row.flow_z?.toFixed(2) ?? '—' }} · 水位 {{ seatPercent(row.level_pct) }} · 卸仓 {{ seatPercent(row.unload_pct) }} · 跨月对冲 {{ seatPercent(row.cal_hedge_ratio) }}</div>
-                  <div class="muted-note">
-                    榜单 {{ row.seat_data_date ?? '暂无' }}
-                    <span v-if="data.latest_signal.session === 'morning'"> · 早盘仅用前一交易日及以前</span>
-                    <span v-if="seatOverlay?.seat_sync_degraded"> · 同步降级</span>
-                    <span v-if="row.seat_lag_days"> · 滞后 {{ row.seat_lag_days }} 个交易日</span>
-                    <br />{{ row.roster.join('、') }}
-                  </div>
-                </template>
-                <span v-else class="muted-note">{{ seatOverlay ? '本品种暂无席位数据' : '本封存批次早于聪明钱附加层上线' }}</span>
-              </template>
-            </div>
           </div>
         </div>
 
@@ -579,6 +570,41 @@ function fmtBjt(iso: string | undefined): string {
             </div>
           </div>
         </div>
+        <section id="ai-radar-m3" class="m3-section" aria-labelledby="ai-radar-m3-title">
+          <div class="guide-box">
+            <h3 id="ai-radar-m3-title" class="guide-title m3-title">
+              <span class="tier-badge m3">M3</span>
+              聪明钱策略
+            </h3>
+            <p class="guide-p">
+              M3 单独记纸面账，沿用 M1 的合约、方向、进出场和止损。「4 家聪明钱 · 全品种轧差」按品种把四家席位各月份合约的多空相抵，
+              用净仓和资金变化定仓位。同向共振 1.25x，中性 1.00x，反向冲突或高位卸仓 0.50x。M1 观望时，M3 只显示席位观察。
+            </p>
+          </div>
+          <p v-if="!seatOverlay" class="empty-tip">本批次未封存 M3 席位数据。有新批次封存席位数据后，这里会显示四品种分级。</p>
+          <div v-else class="m2-grid">
+            <div v-for="inst in INSTRUMENTS" :key="inst" class="sig-card seat-overlay">
+              <b class="inst-title">{{ INST_LABELS[inst] }}</b>
+              <template v-for="row in [seatOverlay.by_instrument[inst]]" :key="inst">
+                <template v-if="row">
+                  <span :class="['seat-tier', row.tier]">
+                    {{ seatTierLabels[row.tier] }}{{ row.tier === 'OBSERVE_ONLY' ? ' · ' + seatNet(row) : '' }}
+                  </span>
+                  <div v-if="row.tier !== 'OBSERVE_ONLY'">{{ seatNet(row) }}</div>
+                  <div>5 日资金流 Z {{ row.flow_z?.toFixed(2) ?? '—' }} · 水位 {{ seatPercent(row.level_pct) }} · 卸仓 {{ seatPercent(row.unload_pct) }} · 跨月对冲 {{ seatPercent(row.cal_hedge_ratio) }}</div>
+                  <div class="muted-note">
+                    榜单 {{ row.seat_data_date ?? '暂无' }}
+                    <span v-if="data.latest_signal.session === 'morning'"> · 早盘仅用前一交易日及以前</span>
+                    <span v-if="seatOverlay.seat_sync_degraded"> · 同步降级</span>
+                    <span v-if="row.seat_lag_days"> · 滞后 {{ row.seat_lag_days }} 个交易日</span>
+                    <br />{{ row.roster.join('、') }}
+                  </div>
+                </template>
+                <span v-else class="muted-note">本品种暂无席位数据</span>
+              </template>
+            </div>
+          </div>
+        </section>
       </section>
 
       <!-- 板块 2：四品种三维估值与季节性温度计 -->
@@ -735,7 +761,7 @@ function fmtBjt(iso: string | undefined): string {
         </div>
 
         <template v-if="ledgerTab === 'forward'">
-          <div v-if="shadowScore" class="seat-score-compare">
+          <div class="seat-score-compare">
             <div class="stat-box">
               <b>主策略 M1（等权 1.0x）</b>
               <span>结算 {{ m1Score?.matured_trades ?? 0 }} 笔</span>
@@ -743,33 +769,26 @@ function fmtBjt(iso: string | undefined): string {
               <span v-else>待首笔平仓</span>
             </div>
             <div class="stat-box">
-              <b>影子对照：M1 + 聪明钱分级仓位（G2b）</b>
-              <span>结算 {{ shadowScore.matured_trades }} 笔 · 封存权重 {{ shadowScore.weighted_trades }} 笔 · 缺权重按 1.0x {{ shadowScore.fallback_unit_trades }} 笔</span>
-              <span v-if="shadowScore.matured_trades">归一化净收益 {{ pct2Signed(shadowScore.cum_5bps) }} · 原始净收益 {{ pct2Signed(shadowScore.cum_5bps_raw) }} · 夏普 {{ shadowScore.sharpe_5bps.toFixed(2) }} · 回撤 {{ pct2Signed(shadowScore.max_drawdown_5bps) }}</span>
+              <b>辅策略 M2（情绪反手）</b>
+              <span>结算 {{ m2Score?.matured_trades ?? 0 }} 笔</span>
+              <span v-if="m2Score?.matured_trades">净收益 {{ pct2Signed(m2Score.cum_5bps) }} · 夏普 {{ m2Score.sharpe_5bps.toFixed(2) }}</span>
               <span v-else>待首笔平仓</span>
+            </div>
+            <div class="stat-box m3-score">
+              <b>M3 · 聪明钱策略</b>
+              <span class="muted-note">影子账本，按 M1 交易和席位分级仓位结算</span>
+              <template v-if="shadowScore">
+                <span>结算 {{ shadowScore.matured_trades }} 笔 · 封存权重 {{ shadowScore.weighted_trades }} 笔 · 缺权重按 1.0x {{ shadowScore.fallback_unit_trades }} 笔</span>
+                <span v-if="shadowScore.matured_trades">归一化净收益 {{ pct2Signed(shadowScore.cum_5bps) }} · 原始净收益 {{ pct2Signed(shadowScore.cum_5bps_raw) }} · 夏普 {{ shadowScore.sharpe_5bps.toFixed(2) }} · 回撤 {{ pct2Signed(shadowScore.max_drawdown_5bps) }}</span>
+                <span v-else>待首笔平仓</span>
+              </template>
+              <span v-else>等待 M3 账本同步</span>
             </div>
           </div>
           <div class="stat-strip">
             <div class="stat-box">
               <span class="sk">当前在途持仓（M1+M2合计）</span>
               <b class="sv">{{ allOpenPositions.length }} 笔</b>
-            </div>
-            <div class="stat-box">
-              <span class="sk">主策略 M1 已平仓结算</span>
-              <b class="sv">{{ m1Score?.matured_trades ?? 0 }} 笔</b>
-            </div>
-            <div class="stat-box">
-              <span class="sk">M1 前瞻净收益（已扣手续费）</span>
-              <b :class="['sv', (m1Score?.cum_5bps ?? 0) > 0 ? 'red' : (m1Score?.cum_5bps ?? 0) < 0 ? 'green' : '']">
-                {{ m1Score && m1Score.matured_trades > 0 ? pct2Signed(m1Score.cum_5bps) : '待首笔平仓' }}
-              </b>
-            </div>
-            <div class="stat-box">
-              <span class="sk">辅策略 M2 已平仓 / 净收益</span>
-              <b class="sv">
-                {{ m2Score?.matured_trades ?? 0 }} 笔 /
-                {{ m2Score && m2Score.matured_trades > 0 ? pct2Signed(m2Score.cum_5bps) : '待首笔平仓' }}
-              </b>
             </div>
             <div class="stat-box">
               <span class="sk">开盘后迟交作废单</span>
@@ -783,7 +802,7 @@ function fmtBjt(iso: string | undefined): string {
 
           <div class="sub-head-line">
             <h3 class="sub-h3">当前在途持仓明细（主策略 M1 与辅策略 M2 分开记账）</h3>
-            <span class="muted-note">注：两套策略各自独立持仓——某品种主策略 M1 观望时，辅策略 M2 可能因极端恐慌单独进场。</span>
+            <span class="muted-note">M1、M2 各自记录在途持仓。M3 复用 M1 的交易，前瞻结果单独列在上方。</span>
           </div>
           <div v-if="!allOpenPositions.length" class="empty-tip">当前无在途持仓。</div>
           <div v-else class="scroll-x">
@@ -831,6 +850,7 @@ function fmtBjt(iso: string | undefined): string {
           </div>
 
           <h3 class="sub-h3">每日盘前锁定记录表（带防篡改指纹）</h3>
+          <p class="desc">每个品种的 M3 标签显示当批封存的仓位倍数或观察状态。缺少 M3 数据的批次显示「未记录」。</p>
           <div class="scroll-x">
             <table>
               <thead>
@@ -838,10 +858,7 @@ function fmtBjt(iso: string | undefined): string {
                   <th>信号日期</th>
                   <th>档次</th>
                   <th>锁定时刻 (BJT)</th>
-                  <th>玻璃 FG (主M1 / 辅M2)</th>
-                  <th>焦煤 JM (主M1 / 辅M2)</th>
-                  <th>生猪 LH (主M1 / 辅M2)</th>
-                  <th>纯碱 SA (主M1 / 辅M2)</th>
+                  <th v-for="inst in INSTRUMENTS" :key="inst">{{ INST_LABELS[inst] }}（M1 / M2 / M3）</th>
                   <th>SHA-256 防伪码</th>
                 </tr>
               </thead>
@@ -857,6 +874,7 @@ function fmtBjt(iso: string | undefined): string {
                     <span :class="['mini-tag', m2ActionMeta(row.m2[inst]?.action).cls]">
                       辅:{{ row.m2[inst]?.action === 'SKIP_NOISE' ? '观望' : row.m2[inst]?.action }}
                     </span>
+                    <span class="mini-tag m3-history">M3 {{ sealedM3Label(row.m1[inst]) }}</span>
                   </td>
                   <td class="mono muted" :title="row.signal_dir_sha256sums">
                     {{ (row.signal_dir_sha256sums || '').slice(0, 12) }}…
@@ -932,12 +950,17 @@ function fmtBjt(iso: string | undefined): string {
 </template>
 
 <style scoped>
-.seat-overlay { display: grid; gap: 5px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--tv-border); }
+.m3-section { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--tv-border); scroll-margin-top: 16px; }
+.m3-title { margin: 0 0 6px; font-size: 15px; }
+.m3-link { color: var(--tv-blue); font-weight: 600; }
+.seat-overlay { display: grid; align-content: start; gap: 6px; }
 .seat-tier { justify-self: start; border-radius: 4px; padding: 3px 7px; background: var(--tv-surface); }
 .seat-tier.RESONANCE_BOOST { color: #a84321; background: #fff0dc; }
 .seat-tier.CONFLICT_TRIM, .seat-tier.UNLOAD_TRIM { color: #835200; background: #fff4d2; }
 .seat-score-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 10px; margin-bottom: 12px; }
 .seat-score-compare .stat-box { display: grid; gap: 4px; }
+.seat-score-compare .m3-score { border-color: var(--tv-blue); }
+.m3-history { color: var(--tv-blue); background: var(--tv-blue-bg); }
 .ai-radar h1 { font-size: 26px; font-weight: 700; margin: 0 0 6px; }
 .sub { color: var(--tv-text-secondary); margin: 0; font-size: 13.5px; }
 .head-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -981,6 +1004,7 @@ function fmtBjt(iso: string | undefined): string {
 .tier-badge { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 4px; white-space: nowrap; }
 .tier-badge.m1 { background: var(--tv-blue-bg); color: var(--tv-blue); border: 1px solid var(--tv-blue); }
 .tier-badge.m2 { background: var(--tv-warn-bg); color: var(--tv-warn); border: 1px solid var(--tv-warn); }
+.tier-badge.m3 { background: var(--tv-blue); color: #fff; }
 .tier-mini { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 3px; white-space: nowrap; }
 .tier-mini.m1 { background: var(--tv-blue-bg); color: var(--tv-blue); }
 .tier-mini.m2 { background: var(--tv-warn-bg); color: var(--tv-warn); }

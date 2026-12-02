@@ -159,7 +159,7 @@ describe('AiRadarView', () => {
     }) as Response))
   })
 
-  it('以通俗看盘语言渲染主辅双策略规则、防看串提示、温度计与干货快讯流', async () => {
+  it('展示主辅策略规则和旧批次的 M3 状态，以及温度计与干货快讯流', async () => {
     const w = mount(AiRadarView)
     await flushPromises()
     const t = w.text()
@@ -167,7 +167,10 @@ describe('AiRadarView', () => {
     // 通俗规则与合规封存
     expect(t).toContain('V03-LIVE-P2')
     expect(t).toContain('开盘前已锁定信号')
-    expect(t).toContain('本封存批次早于聪明钱附加层上线')
+    expect(w.get('a[href="#ai-radar-m3"]').text()).toBe('M3 聪明钱策略')
+    expect(w.get('#ai-radar-m3').text()).toContain('本批次未封存 M3 席位数据')
+    expect(w.get('.m3-score').text()).toContain('等待 M3 账本同步')
+    expect(w.findAll('.m3-history').map(tag => tag.text())).toEqual(Array(4).fill('M3 未记录'))
     expect(t).toContain('供需干货顺势波段')
     expect(t).toContain('市场极端情绪反手短线')
 
@@ -201,7 +204,7 @@ describe('AiRadarView', () => {
     w.unmount()
   })
 
-  it('显示四品种附加分级、早盘滞后与独立影子结算', async () => {
+  it('在 M3 区显示四品种分级、早盘滞后与影子结算，并标出封存仓位', async () => {
     const row = {
       roster: ['海通期货', '东证期货', '金瑞期货', '华泰期货'],
       seat_data_date: '2026-12-01', seat_lag_days: 1, net_grp: -12345, grp_side: -1,
@@ -232,10 +235,21 @@ describe('AiRadarView', () => {
           },
         },
       },
+      ledger_history: SAMPLE_RADAR.ledger_history.map(entry => ({
+        ...entry,
+        m1: {
+          ...entry.m1,
+          SA: { ...entry.m1.SA, seat_tier: 'RESONANCE_BOOST', seat_suggested_weight: 1.25 },
+          LH: { ...entry.m1.LH, seat_tier: 'OBSERVE_ONLY', seat_suggested_weight: null },
+        },
+      })),
     }
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload }) as Response))
     const w = mount(AiRadarView)
     await flushPromises()
+    const m3 = w.get('#ai-radar-m3')
+    expect(m3.get('h3').text()).toMatch(/M3\s+聪明钱策略/)
+    expect(m3.findAll('.seat-overlay')).toHaveLength(4)
     expect(w.findAll('.seat-overlay')).toHaveLength(4)
     expect(w.get('.RESONANCE_BOOST').text()).toContain('共振确认 · 建议 1.25x')
     expect(w.get('.UNLOAD_TRIM').text()).toContain('高位卸仓 · 建议 0.50x')
@@ -245,9 +259,11 @@ describe('AiRadarView', () => {
     expect(w.text()).toContain('同步降级')
     const score = w.get('.seat-score-compare').text()
     expect(score).toContain('主策略 M1（等权 1.0x）')
-    expect(score).toContain('影子对照：M1 + 聪明钱分级仓位（G2b）')
+    expect(score).toContain('辅策略 M2（情绪反手）')
+    expect(score).toContain('M3 · 聪明钱策略')
     expect(score).toContain('归一化净收益 +1.23%')
     expect(score).toContain('缺权重按 1.0x 1 笔')
+    expect(w.findAll('.m3-history').map(tag => tag.text())).toEqual(['M3 未记录', 'M3 未记录', 'M3 观察', 'M3 1.25x'])
     w.unmount()
   })
 
