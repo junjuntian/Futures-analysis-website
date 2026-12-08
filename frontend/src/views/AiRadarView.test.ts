@@ -334,6 +334,68 @@ describe('AiRadarView', () => {
     w.unmount()
   })
 
+  it('旧版四品种信号没有 JD 卡片或未采集的概率和协方差字段', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => SAMPLE_RADAR }) as Response))
+    const w = mount(AiRadarView)
+    await flushPromises()
+    expect(w.findAll('.sig-grid .sig-card')).toHaveLength(4)
+    expect(w.find('[aria-label="滚动收缩相关性矩阵"]').exists()).toBe(false)
+    expect(w.text()).not.toContain('前瞻 Brier Score')
+    w.unmount()
+  })
+
+  it('五品种 P2C 同时展示 JD 早盘时间、相关矩阵、C1 权重及前瞻概率', async () => {
+    const instruments = ['FG', 'JM', 'LH', 'SA', 'JD']
+    const probability = {
+      p_prior: 0.55, p_post_entry: 0.63, p_post_current: 0.52, qkelly_ref_weight: 0.7,
+      n_history: 28, smooth_exit_advisory: false, posterior_trace: [{ date: '2026-12-08', p_post_t: 0.52 }],
+    }
+    const m1 = 'V03-M1-FundTrend-H10'
+    const payload = {
+      ...SAMPLE_RADAR,
+      protocol_version: 'V03-LIVE-P2C',
+      latest_signal: {
+        ...SAMPLE_RADAR.latest_signal,
+        strategies: {
+          ...SAMPLE_RADAR.latest_signal.strategies,
+          [m1]: { ...SAMPLE_RADAR.latest_signal.strategies[m1],
+            JD: { ...SAMPLE_RADAR.latest_signal.strategies[m1].LH, action: 'LONG', locked_contract: 'JD2703' } },
+        },
+        portfolio_risk_overlay: {
+          status: 'OK', cov_date: '2026-12-08', instruments,
+          corr_matrix_5var: instruments.map((_, i) => instruments.map((_, j) => i === j ? 1 : 0.12)),
+          industrial_cluster_exposure_raw: 3, industrial_cluster_exposure_c1: 2.45,
+          by_instrument: { JD: { c1_scale: 0.96, c1_weight_on_m1: 0.96, c1_weight_on_m3: 1.20 } },
+        },
+        bayes_probability_overlay: { by_instrument: { JD: probability } },
+      },
+      open_positions: {
+        ...SAMPLE_RADAR.open_positions,
+        [m1]: [{ ...SAMPLE_RADAR.open_positions[m1][0], instrument: 'JD', name: '鸡蛋 JD',
+          locked_contract: 'JD2703', bayes_probability: probability }],
+      },
+      forward_score: {
+        ...SAMPLE_RADAR.forward_score,
+        bayes_brier_scoreboard: { eligible_trades: 1, settled_m1_trades: 2,
+          scores: { p50: 0.25, p_prior: 0.2025, p_post_entry: 0.1369 } },
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload }) as Response))
+    const w = mount(AiRadarView)
+    await flushPromises()
+    expect(w.findAll('.sig-grid .sig-card')).toHaveLength(5)
+    const matrix = w.get('[aria-label="滚动收缩相关性矩阵"]')
+    expect(matrix.findAll('tbody td')).toHaveLength(25)
+    expect(matrix.text()).toContain('0.12')
+    expect(w.text()).toContain('3.00x → C1 2.45x')
+    expect(w.text()).toContain('C1 参考 M1 0.96x')
+    expect(w.text()).toContain('10 个交易日（次日 09:00 早盘开盘平）')
+    expect(w.text()).toContain('先验 55.0% → 入场后验 63.0% → 当前 52.0%')
+    expect(w.text()).toContain('封存概率覆盖 1 / 2 笔')
+    expect(w.text()).toContain('0.1369')
+    w.unmount()
+  })
+
   it('静态 JSON 读取失败时显示明确错误提示而非白屏', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 }) as Response))
     const w = mount(AiRadarView)

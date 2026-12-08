@@ -9,13 +9,14 @@ import { failureHint } from '../fetch-hint'
  * 每日 08:45 / 20:05 封存后只读同步至 nginx 静态目录),前端不做任何策略重算。
  */
 
-type InstCode = 'FG' | 'JM' | 'LH' | 'SA'
-const INSTRUMENTS: InstCode[] = ['FG', 'JM', 'LH', 'SA']
+type InstCode = 'FG' | 'JM' | 'LH' | 'SA' | 'JD'
+const INSTRUMENTS: InstCode[] = ['FG', 'JM', 'LH', 'SA', 'JD']
 const INST_LABELS: Record<InstCode, string> = {
   FG: '玻璃 FG',
   JM: '焦煤 JM',
   LH: '生猪 LH',
-  SA: '纯碱 SA'
+  SA: '纯碱 SA',
+  JD: '鸡蛋 JD'
 }
 
 interface StrategySignalItem {
@@ -49,7 +50,24 @@ interface LabeledNewsItem {
   t: number
 }
 
+interface ProbabilityRow {
+  p_prior: number
+  p_post_entry: number
+  p_post_current: number
+  qkelly_ref_weight: number
+  n_history: number
+  smooth_exit_advisory: boolean
+  posterior_trace: { date: string; p_post_t: number }[]
+}
+
+interface RiskRow {
+  c1_scale: number
+  c1_weight_on_m1: number
+  c1_weight_on_m3: number
+}
+
 interface OpenPositionItem {
+  bayes_probability?: ProbabilityRow
   instrument: InstCode
   name: string
   signal_date: string
@@ -134,15 +152,15 @@ interface LedgerSummaryItem {
   sealed_at_bjt: string
   protocol_version: string
   signal_dir_sha256sums: string
-  m1: Record<InstCode, {
+  m1: Partial<Record<InstCode, {
     action: string
     locked_contract: string
     score: number
     stop_pct_close_only: number
     seat_tier?: SeatTier | null
     seat_suggested_weight?: number | null
-  }>
-  m2: Record<InstCode, { action: string; locked_contract: string; score: number; stop_pct_close_only: number }>
+  }>>
+  m2: Partial<Record<InstCode, { action: string; locked_contract: string; score: number; stop_pct_close_only: number }>>
 }
 
 interface RadarPayload {
@@ -163,7 +181,21 @@ interface RadarPayload {
     sealed_at_bjt: string
     archive_sha256sums_hash: string
     labeled_item_count: number
-    strategies: Record<string, Record<InstCode, StrategySignalItem>>
+    strategies: Record<string, Partial<Record<InstCode, StrategySignalItem>>>
+    rehearsal?: boolean
+    replay_effective_at_bjt?: string | null
+    portfolio_risk_overlay?: {
+      status: string
+      cov_date: string | null
+      instruments?: InstCode[]
+      corr_matrix_5var?: number[][] | null
+      industrial_cluster_exposure_raw?: number
+      industrial_cluster_exposure_c1?: number
+      by_instrument: Partial<Record<InstCode, RiskRow>>
+    } | null
+    bayes_probability_overlay?: {
+      by_instrument: Partial<Record<InstCode, ProbabilityRow>>
+    } | null
     smart_money_overlay?: {
       seat_sync_degraded: boolean
       by_instrument: Partial<Record<InstCode, SeatOverlayRow>>
@@ -174,10 +206,16 @@ interface RadarPayload {
   forward_score: {
     start_date: string
     trading_days_available: number
+    bayes_brier_scoreboard?: {
+      eligible_trades: number
+      settled_m1_trades: number
+      scores: { p50: number | null; p_prior: number | null; p_post_entry: number | null }
+    }
     strategies: {
       'V03-M1-FundTrend-H10'?: ForwardStrategyScore
       'V03-M2-CrowdRev-H5'?: ForwardStrategyScore
       'V03-M1-SeatTiered-Shadow'?: ShadowScore
+      'V03-M3-CovC1-Shadow'?: { matured_trades: number; cum_5bps_raw: number | null }
     }
   } | null
   ledger_history: LedgerSummaryItem[]
@@ -194,7 +232,8 @@ interface RadarPayload {
     sharpe: number
     max_drawdown: number
     worst_trade: number
-    by_instrument: Record<InstCode, number>
+    by_instrument: Record<Exclude<InstCode, 'JD'>, number>
+    v03_exp_8var_r1_admission?: { JD: { trades: number; net_5bps: number; m3_net_5bps: number } }
     r1_drop20: { pct_pos: number; sharpe_p10: number }
     r1_drop30: { pct_pos: number; sharpe_p10: number }
     r2_ci95: [number, number]
@@ -226,8 +265,26 @@ onMounted(async () => {
   }
 })
 
-const m1Map = computed(() => data.value?.latest_signal.strategies[M1_KEY] ?? ({} as Record<InstCode, StrategySignalItem>))
-const m2Map = computed(() => data.value?.latest_signal.strategies[M2_KEY] ?? ({} as Record<InstCode, StrategySignalItem>))
+const m1Map = computed(() => data.value?.latest_signal.strategies[M1_KEY] ?? {})
+const m2Map = computed(() => data.value?.latest_signal.strategies[M2_KEY] ?? {})
+const listed = computed(() => INSTRUMENTS.filter(i => i in m1Map.value || i in m2Map.value))
+const ledgerListed = computed(() => INSTRUMENTS.filter(i =>
+  listed.value.includes(i) || data.value?.ledger_history.some(r => i in r.m1 || i in r.m2)))
+const risk = computed(() => data.value?.latest_signal.portfolio_risk_overlay)
+const probabilities = computed(() => data.value?.latest_signal.bayes_probability_overlay?.by_instrument ?? {})
+const brier = computed(() => data.value?.forward_score?.bayes_brier_scoreboard)
+const c1Shadow = computed(() => data.value?.forward_score?.strategies['V03-M3-CovC1-Shadow'])
+const dayOnly = new Set<InstCode>(['LH','JD'])
+const number = (v: number | null | undefined, digits = 2) => v == null || !Number.isFinite(v) ? '—' : v.toFixed(digits)
+const multiple = (v?: number) => v == null ? '—' : number(v) + 'x'
+function heat(value?: number) {
+  if (value == null) return {}
+  const rgb = value >= 0 ? '225,90,46' : '42,129,197'
+  return { backgroundColor: `rgba(${rgb},${0.08 + Math.abs(value) * 0.22})` }
+}
+function probabilityText(row: ProbabilityRow) {
+  return `先验 ${pct1(row.p_prior)} → 入场后验 ${pct1(row.p_post_entry)} → 当前 ${pct1(row.p_post_current)}`
+}
 
 const m1OpenByInst = computed(() => {
   const list = data.value?.open_positions[M1_KEY] ?? []
@@ -255,7 +312,7 @@ const allOpenPositions = computed(() => {
 const isSealedTimely = computed(() => {
   const s = data.value?.latest_signal
   if (!s?.sealed_at_bjt || !s?.seal_deadline_bjt) return true
-  return s.sealed_at_bjt <= s.seal_deadline_bjt
+  return (s.rehearsal ? s.replay_effective_at_bjt ?? s.sealed_at_bjt : s.sealed_at_bjt) <= s.seal_deadline_bjt
 })
 
 const hardFactCount = computed(() =>
@@ -292,7 +349,7 @@ const allMaturedTrades = computed(() => {
 })
 
 function exitReasonLabel(reason: string | undefined, inst?: InstCode): string {
-  const timing = inst === 'LH' ? '次日 09:00 早盘开盘平仓' : inst ? '当晚 21:00 夜盘开盘平仓' : '下一交易日开盘平仓'
+  const timing = inst && dayOnly.has(inst) ? '次日 09:00 早盘开盘平仓' : inst ? '当晚 21:00 夜盘开盘平仓' : '下一交易日开盘平仓'
   if (!reason) return '—'
   if (reason.startsWith('CLOSE_STOP')) return `收盘破位止损 · ${timing}`
   if (reason.startsWith('REVERSE_STRONG_FACT')) return `反向强干货 · ${timing}`
@@ -301,7 +358,7 @@ function exitReasonLabel(reason: string | undefined, inst?: InstCode): string {
 }
 
 function exitOpenSlotLabel(inst: InstCode): string {
-  return inst === 'LH' ? '次日 09:00 早盘开盘平' : '当晚 21:00 夜盘开盘平'
+  return dayOnly.has(inst) ? '次日 09:00 早盘开盘平' : '当晚 21:00 夜盘开盘平'
 }
 const seatOverlay = computed(() => data.value?.latest_signal.smart_money_overlay)
 const seatTierLabels: Record<SeatTier, string> = {
@@ -515,13 +572,13 @@ function fmtBjt(iso: string | undefined): string {
               <b>③ 三道保命符防追高杀跌</b>：<b>双地板不追空</b>（价格和行业利润同时跌进最低 15%）、<b>双山顶不追多</b>（同时冲进最高 85%）、<b>季节性反常不做</b>（例如字面写累库，但其实比往年同月累得少得多）。
             </li>
             <li>
-              <b>④ 止损只看收盘价、所有平仓均在收盘后发信号、下一交易日开盘执行</b>：盘中上下插针洗盘不管，<b>只看每天下午 15:00 收盘价</b>；收盘浮亏超止损线（最多不超过 5%）、爆出反向重大干货，或拿满 10 个交易日收盘，均在当日收盘后（20:05）发出平仓信号，统一于<b>下一交易日开盘价</b>离场（<b>有夜盘的玻璃/焦煤/纯碱在交易所归属第二交易日，即当晚 21:00 夜盘开盘平仓；无夜盘的生猪为次一交易日 09:00 早盘开盘平仓</b>）。
+              <b>④ 止损只看收盘价、所有平仓均在收盘后发信号、下一交易日开盘执行</b>：盘中上下插针洗盘不管，<b>只看每天下午 15:00 收盘价</b>；收盘浮亏超止损线（最多不超过 5%）、爆出反向重大干货，或拿满 10 个交易日收盘，均在当日收盘后（20:05）发出平仓信号，统一于<b>下一交易日开盘价</b>离场（<b>有夜盘的玻璃/焦煤/纯碱在交易所归属第二交易日，即当晚 21:00 夜盘开盘平仓；无夜盘的生猪和鸡蛋为次一交易日 09:00 早盘开盘平仓</b>）。
             </li>
           </ul>
         </div>
 
         <div class="sig-grid">
-          <div v-for="inst in INSTRUMENTS" :key="inst" class="sig-card">
+          <div v-for="inst in listed" :key="inst" class="sig-card">
             <div class="sig-card-head">
               <span class="inst-title">{{ INST_LABELS[inst] }}</span>
               <span :class="['act-pill', actionMeta(m1Map[inst]?.action).cls]">
@@ -557,6 +614,19 @@ function fmtBjt(iso: string | undefined): string {
               <b class="v stop-val">-{{ pct1(m1Map[inst]?.stop_pct_close_only) }}（仅看收盘价）</b>
             </div>
 
+            <div v-if="risk?.by_instrument[inst]" class="p2c-card-note">
+              C1 参考 M1 {{ multiple(risk.by_instrument[inst]?.c1_weight_on_m1) }}
+              · M3 {{ multiple(risk.by_instrument[inst]?.c1_weight_on_m3) }}
+            </div>
+            <template v-for="row in [probabilities[inst]]" :key="'p-' + inst">
+              <div v-if="row" class="p2c-card-note">
+                <b>只读概率</b> {{ probabilityText(row) }}
+                <small v-if="row.posterior_trace.length" class="muted-note">
+                  最近更新 {{ row.posterior_trace.at(-1)?.date }}
+                  <span v-if="row.smooth_exit_advisory"> · 平滑退出观察</span>
+                </small>
+              </div>
+            </template>
             <div v-if="m1OpenByInst[inst]" class="open-ref-box m1-open">
               <span class="tier-mini m1">M1 在途</span>
               <span>参考 @{{ m1OpenByInst[inst]!.entry_ref_price }}</span>
@@ -587,12 +657,12 @@ function fmtBjt(iso: string | undefined): string {
             <p class="guide-p">
               AI 会给每条快讯的情绪打分（明显唱空恐慌记 <code>-1/-2</code>，狂热吹捧记 <code>+1/+2</code>，普通报道记 <code>0</code>）。
               当同一天大家一窝蜂唱空、<b>情绪分累加到 -2 分及以下 → 视为过度恐慌，下一交易日开盘反手抄底做多</b>；
-              当一窝蜂吹捧、<b>累加到 +2 分及以上 → 视为过度狂热，反手摸顶做空</b>。情绪脉冲去得快，所以<b>拿满 5 个交易日收盘后即发出平仓信号、于下一交易日开盘离场</b>（有夜盘的玻璃/焦煤/纯碱为当晚 21:00 夜盘开盘，无夜盘的生猪为次日 09:00 早盘开盘），止损同样只看收盘价且最多不超过 5%。
+              当一窝蜂吹捧、<b>累加到 +2 分及以上 → 视为过度狂热，反手摸顶做空</b>。情绪脉冲去得快，所以<b>拿满 5 个交易日收盘后即发出平仓信号、于下一交易日开盘离场</b>（有夜盘的玻璃/焦煤/纯碱为当晚 21:00 夜盘开盘，无夜盘的生猪和鸡蛋为次日 09:00 早盘开盘），止损同样只看收盘价且最多不超过 5%。
             </p>
           </div>
 
           <div class="m2-grid">
-            <div v-for="inst in INSTRUMENTS" :key="'m2-' + inst" class="m2-item">
+            <div v-for="inst in listed" :key="'m2-' + inst" class="m2-item">
               <div class="m2-row1">
                 <b>{{ INST_LABELS[inst] }}</b>
                 <span class="mono">{{ m2Map[inst]?.locked_contract || '—' }}</span>
@@ -623,9 +693,9 @@ function fmtBjt(iso: string | undefined): string {
               用净仓和资金变化定仓位。同向共振 1.25x，中性 1.00x，反向冲突或高位卸仓 0.50x。M1 观望时，M3 只显示席位观察。
             </p>
           </div>
-          <p v-if="!seatOverlay" class="empty-tip">本批次未封存 M3 席位数据。有新批次封存席位数据后，这里会显示四品种分级。</p>
+          <p v-if="!seatOverlay" class="empty-tip">本批次未封存 M3 席位数据。有新批次封存席位数据后，这里会显示当期品种分级。</p>
           <div v-else class="m2-grid">
-            <div v-for="inst in INSTRUMENTS" :key="inst" class="sig-card seat-overlay">
+            <div v-for="inst in listed" :key="inst" class="sig-card seat-overlay">
               <b class="inst-title">{{ INST_LABELS[inst] }}</b>
               <template v-for="row in [seatOverlay.by_instrument[inst]]" :key="inst">
                 <template v-if="row">
@@ -647,11 +717,29 @@ function fmtBjt(iso: string | undefined): string {
             </div>
           </div>
         </section>
+        <section v-if="risk?.status === 'OK' && risk.corr_matrix_5var && risk.instruments" class="m3-section" aria-label="C1 组合风控">
+          <h3 class="sub-h3">C1 协方差去伪分散</h3>
+          <p class="muted-note">行情截至 {{ risk.cov_date }} · FG / SA / JM 工业簇 M3 原始敞口
+            {{ multiple(risk.industrial_cluster_exposure_raw) }} → C1 {{ multiple(risk.industrial_cluster_exposure_c1) }}
+          </p>
+          <div class="scroll-x">
+            <table class="corr-table" aria-label="滚动收缩相关性矩阵">
+              <thead><tr><th>收缩相关性</th><th v-for="inst in risk.instruments" :key="inst">{{ inst }}</th></tr></thead>
+              <tbody>
+                <tr v-for="(inst,i) in risk.instruments" :key="inst">
+                  <th scope="row">{{ inst }}</th>
+                  <td v-for="(peer,j) in risk.instruments" :key="peer"
+                      :style="heat(risk.corr_matrix_5var?.[i]?.[j])">{{ number(risk.corr_matrix_5var?.[i]?.[j]) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
       </section>
 
       <!-- 板块 2：四品种三维估值与季节性温度计 -->
       <section class="section">
-        <h2>二、四品种高低位置与季节性温度计</h2>
+        <h2>二、品种高低位置与季节性温度计</h2>
         <p class="desc">
           就算当天没信号，每天扫一眼也能知道各品种现在处在<b>价格地板还是山顶</b>、<b>行业赚钱还是亏钱</b>、<b>库存比往年同期好还是差</b>（价格与景气同时 ≤15% 为双地板禁追空，同时 ≥85% 为双山顶禁追多）。
         </p>
@@ -668,7 +756,7 @@ function fmtBjt(iso: string | undefined): string {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="inst in INSTRUMENTS" :key="'th-' + inst">
+              <tr v-for="inst in listed" :key="'th-' + inst">
                 <td>
                   <div class="th-inst">
                     <b>{{ INST_LABELS[inst] }}</b>
@@ -761,7 +849,7 @@ function fmtBjt(iso: string | undefined): string {
             </div>
             <div class="seg-bar">
               <button
-                v-for="code in (['ALL', ...INSTRUMENTS] as const)"
+                v-for="code in (['ALL', ...listed] as const)"
                 :key="code"
                 type="button"
                 :class="['seg-btn', { on: instFilter === code }]"
@@ -827,6 +915,14 @@ function fmtBjt(iso: string | undefined): string {
               <span v-else>等待 M3 账本同步</span>
             </div>
           </div>
+          <div v-if="brier && data.latest_signal.bayes_probability_overlay" class="stat-box p2c-score">
+            <b>前瞻 Brier Score</b>
+            <span>封存概率覆盖 {{ brier.eligible_trades }} / {{ brier.settled_m1_trades }} 笔已结算 M1</span>
+            <span>恒定 0.50 {{ number(brier.scores.p50, 4) }} · 先验 {{ number(brier.scores.p_prior, 4) }}
+              · 入场后验 {{ number(brier.scores.p_post_entry, 4) }}</span>
+            <span v-if="c1Shadow && data.latest_signal.portfolio_risk_overlay">C1 影子已结算 {{ c1Shadow.matured_trades }} 笔 · {{ pct2Signed(c1Shadow.cum_5bps_raw) }}</span>
+            <small class="muted-note">小样本阶段仅作只读概率参考，不替代 M1/M3 仓位。</small>
+          </div>
           <div class="stat-strip">
             <div class="stat-box">
               <span class="sk">当前在途持仓（M1+M2合计）</span>
@@ -871,7 +967,14 @@ function fmtBjt(iso: string | undefined): string {
                       {{ pos.strategyLabel }}
                     </span>
                   </td>
-                  <td><b>{{ pos.name }}</b></td>
+                  <td><b>{{ pos.name }}</b>
+                    <small v-if="pos.bayes_probability" class="p2c-card-note">
+                      {{ probabilityText(pos.bayes_probability) }}
+                      <span v-if="pos.bayes_probability.posterior_trace.length">
+                        · {{ pos.bayes_probability.posterior_trace.at(-1)?.date }}
+                      </span>
+                    </small>
+                  </td>
                   <td class="mono">{{ pos.locked_contract }}</td>
                   <td>
                     <span :class="['act-pill sm', pos.side === 'LONG' ? 'act-long' : 'act-short']">
@@ -905,7 +1008,7 @@ function fmtBjt(iso: string | undefined): string {
 
           <template v-if="allMaturedTrades.length">
             <div class="sub-head-line">
-              <h3 class="sub-h3">已平仓结算交易明细（收盘后发出平仓信号 · 有夜盘品种当晚 21:00 夜盘开盘 / 无夜盘生猪次日 09:00 早盘开盘成交 · 已扣 5 bps）</h3>
+              <h3 class="sub-h3">已平仓结算交易明细（收盘后发出平仓信号 · 有夜盘品种当晚 21:00 夜盘开盘 / 无夜盘生猪和鸡蛋次日 09:00 早盘开盘成交 · 已扣 5 bps）</h3>
             </div>
             <div class="scroll-x">
               <table>
@@ -950,7 +1053,7 @@ function fmtBjt(iso: string | undefined): string {
                   <th>信号日期</th>
                   <th>档次</th>
                   <th>锁定时刻 (BJT)</th>
-                  <th v-for="inst in INSTRUMENTS" :key="inst">{{ INST_LABELS[inst] }}（M1 / M2 / M3）</th>
+                  <th v-for="inst in ledgerListed" :key="inst">{{ INST_LABELS[inst] }}（M1 / M2 / M3）</th>
                   <th>SHA-256 防伪码</th>
                 </tr>
               </thead>
@@ -959,7 +1062,8 @@ function fmtBjt(iso: string | undefined): string {
                   <td class="mono"><b>{{ row.signal_date }}</b></td>
                   <td>{{ row.session === 'evening' ? '晚盘 20:05' : '早盘 08:45' }}</td>
                   <td class="mono">{{ fmtBjt(row.sealed_at_bjt) }}</td>
-                  <td v-for="inst in INSTRUMENTS" :key="row.signal_date + row.session + inst">
+                  <td v-for="inst in ledgerListed" :key="row.signal_date + row.session + inst">
+                    <template v-if="row.m1[inst] || row.m2[inst]">
                     <span :class="['mini-tag', actionMeta(row.m1[inst]?.action).cls]">
                       主:{{ row.m1[inst]?.action === 'SKIP_NOISE' ? '观望' : row.m1[inst]?.action }}
                     </span>
@@ -967,6 +1071,8 @@ function fmtBjt(iso: string | undefined): string {
                       辅:{{ row.m2[inst]?.action === 'SKIP_NOISE' ? '观望' : row.m2[inst]?.action }}
                     </span>
                     <span class="mini-tag m3-history">M3 {{ sealedM3Label(row.m1[inst]) }}</span>
+                    </template>
+                    <span v-else class="muted">—</span>
                   </td>
                   <td class="mono muted" :title="row.signal_dir_sha256sums">
                     {{ (row.signal_dir_sha256sums || '').slice(0, 12) }}…
@@ -1013,6 +1119,11 @@ function fmtBjt(iso: string | undefined): string {
                 焦煤 JM <b class="red">{{ pct2Signed(data.validation_baseline.by_instrument.JM) }}</b> ·
                 生猪 LH <b class="red">{{ pct2Signed(data.validation_baseline.by_instrument.LH) }}</b> ·
                 纯碱 SA <b class="red">{{ pct2Signed(data.validation_baseline.by_instrument.SA) }}</b>
+                <template v-if="data.validation_baseline.v03_exp_8var_r1_admission">
+                  <br>鸡蛋 JD 的独立准入窗共 {{ data.validation_baseline.v03_exp_8var_r1_admission.JD.trades }} 笔，
+                  M1 {{ pct2Signed(data.validation_baseline.v03_exp_8var_r1_admission.JD.net_5bps) }}，
+                  M3 {{ pct2Signed(data.validation_baseline.v03_exp_8var_r1_admission.JD.m3_net_5bps) }}。
+                </template>
                 （已扣双边 {{ data.validation_baseline.friction_bps }} bps 滑点手续费，统一按次日开盘价成交计价）
               </span>
             </div>
@@ -1042,6 +1153,11 @@ function fmtBjt(iso: string | undefined): string {
 </template>
 
 <style scoped>
+.corr-table { width: max-content; font-variant-numeric: tabular-nums; }
+.corr-table td, .corr-table th { text-align: center; min-width: 3.2rem; }
+.p2c-card-note { display: block; font-size: 12px; margin: 6px 0; line-height: 1.55; }
+.p2c-score { margin: 12px 0; }
+
 .m3-section { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--tv-border); scroll-margin-top: 16px; }
 .m3-title { margin: 0 0 6px; font-size: 15px; }
 .m3-link { color: var(--tv-blue); font-weight: 600; }

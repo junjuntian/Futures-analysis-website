@@ -17,12 +17,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-INSTRUMENTS = ["FG", "JM", "LH", "SA"]
+INSTRUMENTS = ["FG", "JM", "LH", "SA", "JD"]
 INST_NAMES = {
     "FG": "玻璃 FG",
     "JM": "焦煤 JM",
     "LH": "生猪 LH",
     "SA": "纯碱 SA",
+    "JD": "鸡蛋 JD",
 }
 
 # 研发验证期基线（出自 website_integration_spec.md 第 4 节，固定披露，不随前瞻期混算）
@@ -55,6 +56,11 @@ VALIDATION_BASELINE = {
         "g2b": {"trades": 27, "cum_5bps_raw": 0.1866, "cum_5bps": 0.2143, "sharpe_5bps": 4.001},
         "note": "27 笔历史小样本。只读仓位分级参考，不改变 M1/M2 开平仓。",
     },
+    "v03_exp_8var_r1_admission": {
+        "JD": {"tier":"A","trades":3,"net_5bps":0.1258,"m3_net_5bps":0.1572,
+               "note":"仅 3 笔，R2 区间跨零"},
+        "excluded": {"AU":"C","AG":"C","AP":"B"},
+    },
     "disclaimer": "历史验证仅基于 2026-06~11 共 6 个月 27 笔样本；自 2026-12-01 起进入零后视镜真实未来前瞻盲测期。本页面仅作产业硬事实语义解读与量化科研纸面跟踪，不构成任何投资建议。",
 }
 
@@ -83,8 +89,8 @@ def read_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def load_ledger(v03_root: Path) -> list[dict]:
-    ledger_path = v03_root / "data" / "forward_signals" / "signal_ledger.jsonl"
+def load_ledger(ledger_root: Path, *, rehearsal: bool = False) -> list[dict]:
+    ledger_path = ledger_root / "signal_ledger.jsonl"
     if not ledger_path.exists():
         return []
     rows = []
@@ -94,47 +100,49 @@ def load_ledger(v03_root: Path) -> list[dict]:
             continue
         obj = json.loads(line)
         # 防御性跳过任何带 dryrun 标记的记录
-        if "_dryrun" in str(obj.get("signal_date", "")):
+        if "_dryrun" in str(obj.get("signal_date", "")) or (obj.get("rehearsal") and not rehearsal):
             continue
         rows.append(obj)
     return rows
 
 
-def is_meaningful_timely_morning(row: dict) -> bool:
+def is_meaningful_timely_morning(row: dict, *, rehearsal: bool = False) -> bool:
     """仅当早盘准点封存(<08:50 BJT)且无夜盘品种 LH 出现实质开平仓信号时才允许早盘覆盖主看板。"""
     d = str(row.get("signal_date", ""))
-    sealed = str(row.get("sealed_at_bjt", ""))
+    sealed = str((row.get("replay_effective_at_bjt") if rehearsal else None) or row.get("sealed_at_bjt", ""))
     if not d or not sealed or sealed >= f"{d}T08:50:00+08:00":
         return False
     strats = row.get("strategies", {})
     for sk in ("V03-M1-FundTrend-H10", "V03-M2-CrowdRev-H5"):
-        act = str((strats.get(sk) or {}).get("LH", {}).get("action", "SKIP_NOISE"))
-        if act and not act.startswith("SKIP_") and act != "HOLD_LOCKED":
-            return True
+        for inst in ("LH","JD"):
+            act = str((strats.get(sk) or {}).get(inst, {}).get("action", ""))
+            if act.split("+",1)[0] in ("LONG","SHORT") or act.startswith("EXIT_"):
+                return True
     return False
 
 
-def find_latest_signal_file(v03_root: Path, ledger_rows: list[dict]) -> Path:
-    sig_base = v03_root / "data" / "forward_signals"
+def find_latest_signal_file(sig_base: Path, ledger_rows: list[dict], *, rehearsal: bool = False) -> Path:
+    prefix = "_dryrun_p2c_" if rehearsal else ""
     for row in reversed(ledger_rows):
         d = row["signal_date"]
         sess = row.get("session", "evening")
-        if sess == "morning" and not is_meaningful_timely_morning(row):
+        if sess == "morning" and not is_meaningful_timely_morning(row,rehearsal=rehearsal):
             continue
-        cand = sig_base / (f"{d}_morning" if sess == "morning" else d) / "signal.json"
+        cand = sig_base / f"{prefix}{d}{'_morning' if sess=='morning' else ''}" / "signal.json"
         if cand.exists():
             return cand
     if ledger_rows:
         last = ledger_rows[-1]
         d = last["signal_date"]
         sess = last.get("session", "evening")
-        cand = sig_base / (f"{d}_morning" if sess == "morning" else d) / "signal.json"
+        cand = sig_base / f"{prefix}{d}{'_morning' if sess=='morning' else ''}" / "signal.json"
         if cand.exists():
             return cand
     # 兜底：扫描所有非隐藏/非 dryrun 子目录（优先选 evening 主档目录）
     dirs = [
         p for p in sig_base.iterdir()
-        if p.is_dir() and not p.name.startswith("_") and not p.name.startswith(".") and (p / "signal.json").exists()
+        if p.is_dir() and (p.name.startswith(prefix) if rehearsal else not p.name.startswith(("_",".")))
+        and (p / "signal.json").exists()
     ]
     if not dirs:
         raise FileNotFoundError(f"在 {sig_base} 下未找到任何正式 signal.json")
@@ -144,8 +152,13 @@ def find_latest_signal_file(v03_root: Path, ledger_rows: list[dict]) -> Path:
     return pick_pool[-1] / "signal.json"
 
 
-def run_forward_scorer_readonly(v03_root: Path) -> dict | None:
+def run_forward_scorer_readonly(v03_root: Path, rehearsal_root: Path | None = None) -> dict | None:
     """只读运行 v03_forward_scorer.py，捕获 stdout JSON，不向 futures-ai 写任何文件。"""
+    extra=[]
+    if rehearsal_root is not None:
+        base=rehearsal_root.relative_to(v03_root)
+        extra=["--ledger",(base/"ledger/signal_ledger.jsonl").as_posix(),
+               "--price-dir",(base/"prices").as_posix(),"--allow-replay"]
     if sys.platform.startswith("win"):
         cmd = [
             "wsl.exe",
@@ -158,10 +171,10 @@ def run_forward_scorer_readonly(v03_root: Path) -> dict | None:
             "-B",
             "scripts/v03_forward_scorer.py",
         ]
-        res = subprocess.run(cmd, capture_output=True, timeout=60, check=False)
+        res = subprocess.run(cmd+extra, capture_output=True, timeout=60, check=False)
     else:
         cmd = [sys.executable, "-B", "scripts/v03_forward_scorer.py"]
-        res = subprocess.run(cmd, cwd=str(v03_root), capture_output=True, timeout=60, check=False)
+        res = subprocess.run(cmd+extra, cwd=str(v03_root), capture_output=True, timeout=60, check=False)
     out_txt = (res.stdout or b"").decode("utf-8", errors="replace").strip()
     if res.returncode != 0 or not out_txt:
         return None
@@ -224,6 +237,7 @@ def enrich_open_positions(open_ledger: dict, scorer: dict | None = None) -> dict
                     "horizon_trading_days": pos.get("horizon_trading_days"),
                     "sealed_at_bjt": pos.get("sealed_at_bjt"),
                     **seat_fields(pos),
+                    **({"bayes_probability":pos["bayes_probability"]} if "bayes_probability" in pos else {}),
                 }
                 items.append(item_out)
         out[strat] = items
@@ -249,7 +263,7 @@ def summarize_ledger_row(row: dict) -> dict:
                 "stop_pct_close_only": m1.get(inst, {}).get("stop_pct_close_only"),
                 **seat_fields(seat.get(inst, {})),
             }
-            for inst in INSTRUMENTS
+            for inst in INSTRUMENTS if inst in m1
         },
         "m2": {
             inst: {
@@ -258,21 +272,24 @@ def summarize_ledger_row(row: dict) -> dict:
                 "score": m2.get(inst, {}).get("score", 0.0),
                 "stop_pct_close_only": m2.get(inst, {}).get("stop_pct_close_only"),
             }
-            for inst in INSTRUMENTS
+            for inst in INSTRUMENTS if inst in m2
         },
     }
 
 
-def build_payload(v03_root: Path) -> dict:
-    ledger_rows = load_ledger(v03_root)
-    sig_file = find_latest_signal_file(v03_root, ledger_rows)
+def build_payload(v03_root: Path, rehearsal_root: Path | None = None) -> dict:
+    formal = v03_root / "data/forward_signals"
+    ledger_root = rehearsal_root/"ledger" if rehearsal_root else formal
+    signal_root = rehearsal_root/"signals" if rehearsal_root else formal
+    ledger_rows = load_ledger(ledger_root,rehearsal=rehearsal_root is not None)
+    sig_file = find_latest_signal_file(signal_root, ledger_rows,rehearsal=rehearsal_root is not None)
     sig = read_json(sig_file)
 
-    open_path = v03_root / "data" / "forward_signals" / "open_positions_ledger.json"
+    open_path = ledger_root / "open_positions_ledger.json"
     open_raw = read_json(open_path) if open_path.exists() else {}
 
     status_path = v03_root / "runs" / "v03_auto_logs" / "latest_status.json"
-    raw_status = read_json(status_path) if status_path.exists() else {}
+    raw_status = read_json(status_path) if rehearsal_root is None and status_path.exists() else {}
     # 若 latest_status 指向 _dryrun_ 测试日志或未被选为主看板的迟到早盘，则与当前展示的有效主档保持一致
     use_sig_status = (
         "_dryrun" in str(raw_status.get("signal_dir", ""))
@@ -285,7 +302,7 @@ def build_payload(v03_root: Path) -> dict:
         "updated_at_bjt": sig.get("sealed_at_bjt") if use_sig_status else raw_status.get("updated_at_bjt", sig.get("sealed_at_bjt")),
     }
 
-    scorer = run_forward_scorer_readonly(v03_root)
+    scorer = run_forward_scorer_readonly(v03_root,rehearsal_root)
 
     return {
         "schema": "v03_website_radar_v1",
@@ -302,6 +319,8 @@ def build_payload(v03_root: Path) -> dict:
             "labeled_item_count": sig.get("labeled_item_count", len(sig.get("labeled_items", []))),
             "strategies": sig.get("strategies", {}),
             "smart_money_overlay": sig.get("smart_money_overlay"),
+            **{k:sig[k] for k in ("portfolio_risk_overlay","bayes_probability_overlay") if k in sig},
+            **({"rehearsal":True,"replay_effective_at_bjt":sig.get("replay_effective_at_bjt")} if rehearsal_root else {}),
             "labeled_items": sig.get("labeled_items", []),
         },
         "open_positions": enrich_open_positions(open_raw, scorer),
@@ -354,13 +373,20 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Build and stage v03_ai_radar.json")
     ap.add_argument("--v03-root", default="", help="Path to futures-ai root")
     ap.add_argument("--out", default="", help="Output JSON file path")
+    ap.add_argument("--rehearsal-root", default="", help="P2C local rehearsal under futures-ai/runs")
     ap.add_argument("--stage-host", default="", help="SSH host alias in ~/.ssh/config for atomic staging (e.g. SSP)")
     ap.add_argument("--push-ssh-key", default="", help="Optional direct SSH private key path")
     ap.add_argument("--push-target", default="root@172.238.18.206", help="SSH target user@host")
     args = ap.parse_args()
 
-    v03_root = resolve_v03_root(args.v03_root)
-    payload = build_payload(v03_root)
+    v03_root = resolve_v03_root(args.v03_root).resolve()
+    rehearsal = None
+    if args.rehearsal_root:
+        rehearsal = (v03_root / args.rehearsal_root).resolve()
+        if (not rehearsal.is_relative_to(v03_root/"runs") or not args.out or
+                args.stage_host or args.push_ssh_key):
+            ap.error("Rehearsal requires --out and a futures-ai/runs directory; external sync is disabled")
+    payload = build_payload(v03_root,rehearsal)
     encoded = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
     import tempfile
