@@ -100,8 +100,30 @@ def load_ledger(v03_root: Path) -> list[dict]:
     return rows
 
 
+def is_meaningful_timely_morning(row: dict) -> bool:
+    """仅当早盘准点封存(<08:50 BJT)且无夜盘品种 LH 出现实质开平仓信号时才允许早盘覆盖主看板。"""
+    d = str(row.get("signal_date", ""))
+    sealed = str(row.get("sealed_at_bjt", ""))
+    if not d or not sealed or sealed >= f"{d}T08:50:00+08:00":
+        return False
+    strats = row.get("strategies", {})
+    for sk in ("V03-M1-FundTrend-H10", "V03-M2-CrowdRev-H5"):
+        act = str((strats.get(sk) or {}).get("LH", {}).get("action", "SKIP_NOISE"))
+        if act and not act.startswith("SKIP_") and act != "HOLD_LOCKED":
+            return True
+    return False
+
+
 def find_latest_signal_file(v03_root: Path, ledger_rows: list[dict]) -> Path:
     sig_base = v03_root / "data" / "forward_signals"
+    for row in reversed(ledger_rows):
+        d = row["signal_date"]
+        sess = row.get("session", "evening")
+        if sess == "morning" and not is_meaningful_timely_morning(row):
+            continue
+        cand = sig_base / (f"{d}_morning" if sess == "morning" else d) / "signal.json"
+        if cand.exists():
+            return cand
     if ledger_rows:
         last = ledger_rows[-1]
         d = last["signal_date"]
@@ -109,15 +131,17 @@ def find_latest_signal_file(v03_root: Path, ledger_rows: list[dict]) -> Path:
         cand = sig_base / (f"{d}_morning" if sess == "morning" else d) / "signal.json"
         if cand.exists():
             return cand
-    # 兜底：扫描所有非隐藏/非 dryrun 子目录
+    # 兜底：扫描所有非隐藏/非 dryrun 子目录（优先选 evening 主档目录）
     dirs = [
         p for p in sig_base.iterdir()
         if p.is_dir() and not p.name.startswith("_") and not p.name.startswith(".") and (p / "signal.json").exists()
     ]
     if not dirs:
         raise FileNotFoundError(f"在 {sig_base} 下未找到任何正式 signal.json")
-    dirs.sort(key=lambda p: p.name)
-    return dirs[-1] / "signal.json"
+    evening_dirs = [p for p in dirs if not p.name.endswith("_morning")]
+    pick_pool = evening_dirs or dirs
+    pick_pool.sort(key=lambda p: p.name)
+    return pick_pool[-1] / "signal.json"
 
 
 def run_forward_scorer_readonly(v03_root: Path) -> dict | None:
@@ -149,39 +173,59 @@ def seat_fields(record: dict) -> dict:
             if key in record}
 
 
-def enrich_open_positions(open_ledger: dict) -> dict:
-    """为当前在途锁仓计算只看收盘价的精确止损触发参考价（多单跌破、空单涨破）。"""
+def enrich_open_positions(open_ledger: dict, scorer: dict | None = None) -> dict:
+    """为当前在途锁仓合并真实进场开盘价、最新收盘盯市浮盈及只看收盘价的精确止损触发价。"""
+    mtm_by_strat: dict[str, dict[str, dict]] = {}
+    for strat_key, s_obj in ((scorer or {}).get("strategies") or {}).items():
+        by_i = {}
+        for p_item in (s_obj.get("pending_positions") or []):
+            if p_item.get("instrument"):
+                by_i[p_item["instrument"]] = p_item
+        mtm_by_strat[strat_key] = by_i
+
     out: dict[str, list[dict]] = {}
     for strat, by_inst in (open_ledger or {}).items():
         items = []
+        mtm_map = mtm_by_strat.get(strat, {})
         if isinstance(by_inst, dict):
             for inst in INSTRUMENTS:
                 pos = by_inst.get(inst)
                 if not pos:
                     continue
+                mtm = mtm_map.get(inst, {})
                 side = int(pos.get("side", 0))
                 entry_ref = float(pos.get("entry_ref_price", 0.0))
+                entry_open = float(mtm.get("entry_price") or pos.get("entry_open_price") or 0.0)
+                base_px = entry_open if entry_open > 0 else entry_ref
                 stop_pct = min(float(pos.get("stop_pct", 0.05)), 0.05)
                 stop_close_px = None
-                if entry_ref > 0 and side != 0:
+                if base_px > 0 and side != 0:
                     stop_close_px = round(
-                        entry_ref * (1.0 - stop_pct) if side > 0 else entry_ref * (1.0 + stop_pct),
+                        base_px * (1.0 - stop_pct) if side > 0 else base_px * (1.0 + stop_pct),
                         2,
                     )
-                items.append({
+                item_out = {
                     "instrument": inst,
                     "name": INST_NAMES.get(inst, inst),
                     "signal_date": pos.get("signal_date"),
                     "session": pos.get("session"),
                     "side": "LONG" if side > 0 else "SHORT",
                     "locked_contract": pos.get("locked_contract"),
-                    "entry_ref_price": entry_ref,
+                    "entry_ref_price": base_px if base_px > 0 else entry_ref,
+                    "entry_open_price": entry_open if entry_open > 0 else None,
+                    "entry_date": mtm.get("entry_date"),
+                    "latest_price_date": mtm.get("latest_price_date"),
+                    "latest_close": mtm.get("latest_close"),
+                    "held_days": mtm.get("held_days"),
+                    "unrealized_net5": mtm.get("unrealized_net5"),
+                    "pending_state": mtm.get("pending_state"),
                     "stop_pct": stop_pct,
                     "stop_close_price": stop_close_px,
                     "horizon_trading_days": pos.get("horizon_trading_days"),
                     "sealed_at_bjt": pos.get("sealed_at_bjt"),
                     **seat_fields(pos),
-                })
+                }
+                items.append(item_out)
         out[strat] = items
     return out
 
@@ -229,13 +273,16 @@ def build_payload(v03_root: Path) -> dict:
 
     status_path = v03_root / "runs" / "v03_auto_logs" / "latest_status.json"
     raw_status = read_json(status_path) if status_path.exists() else {}
-    # 若 latest_status 指向 _dryrun_ 测试日志，则展示最新正式封存状态，不拿测试目录误导页面
-    is_dryrun_status = "_dryrun" in str(raw_status.get("signal_dir", ""))
+    # 若 latest_status 指向 _dryrun_ 测试日志或未被选为主看板的迟到早盘，则与当前展示的有效主档保持一致
+    use_sig_status = (
+        "_dryrun" in str(raw_status.get("signal_dir", ""))
+        or (raw_status.get("date"), raw_status.get("session")) != (sig.get("signal_date"), sig.get("session"))
+    )
     runner_status = {
-        "status": "SEALED_OK" if is_dryrun_status else raw_status.get("status", "SEALED_OK"),
-        "date": sig.get("signal_date") if is_dryrun_status else raw_status.get("date", sig.get("signal_date")),
-        "session": sig.get("session") if is_dryrun_status else raw_status.get("session", sig.get("session")),
-        "updated_at_bjt": sig.get("sealed_at_bjt") if is_dryrun_status else raw_status.get("updated_at_bjt", sig.get("sealed_at_bjt")),
+        "status": "SEALED_OK" if use_sig_status else raw_status.get("status", "SEALED_OK"),
+        "date": sig.get("signal_date") if use_sig_status else raw_status.get("date", sig.get("signal_date")),
+        "session": sig.get("session") if use_sig_status else raw_status.get("session", sig.get("session")),
+        "updated_at_bjt": sig.get("sealed_at_bjt") if use_sig_status else raw_status.get("updated_at_bjt", sig.get("sealed_at_bjt")),
     }
 
     scorer = run_forward_scorer_readonly(v03_root)
@@ -257,7 +304,7 @@ def build_payload(v03_root: Path) -> dict:
             "smart_money_overlay": sig.get("smart_money_overlay"),
             "labeled_items": sig.get("labeled_items", []),
         },
-        "open_positions": enrich_open_positions(open_raw),
+        "open_positions": enrich_open_positions(open_raw, scorer),
         "forward_score": scorer,
         "ledger_history": [summarize_ledger_row(r) for r in reversed(ledger_rows[-120:])],
         "ledger_total_entries": len(ledger_rows),

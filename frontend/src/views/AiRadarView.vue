@@ -57,6 +57,13 @@ interface OpenPositionItem {
   side: 'LONG' | 'SHORT'
   locked_contract: string
   entry_ref_price: number
+  entry_open_price?: number | null
+  entry_date?: string | null
+  latest_price_date?: string | null
+  latest_close?: number | null
+  held_days?: number | null
+  unrealized_net5?: number | null
+  pending_state?: string | null
   stop_pct: number
   stop_close_price: number | null
   horizon_trading_days: number
@@ -67,10 +74,13 @@ interface MaturedTradeItem {
   signal_date: string
   session: string
   entry_date: string
+  trigger_date?: string | null
   exit_date: string
   instrument: InstCode
   contract: string
   side: number
+  entry_price?: number | null
+  exit_price?: number | null
   stop_pct: number
   exit_reason: string
   execution_flag: string
@@ -90,6 +100,7 @@ interface ForwardStrategyScore {
   worst_trade_5bps: number
   sharpe_5bps: number
   trades_sample: MaturedTradeItem[]
+  trades?: MaturedTradeItem[]
 }
 
 type SeatTier = 'RESONANCE_BOOST' | 'CONFLICT_TRIM' | 'UNLOAD_TRIM' | 'NEUTRAL_STANDARD' | 'OBSERVE_ONLY'
@@ -265,6 +276,33 @@ const m2Score = computed(() => data.value?.forward_score?.strategies[M2_KEY] ?? 
 const shadowScore = computed(() =>
   data.value?.forward_score?.strategies['V03-M1-SeatTiered-Shadow']
 )
+
+const allMaturedTrades = computed(() => {
+  const m1List = (m1Score.value?.trades ?? m1Score.value?.trades_sample ?? []).map((t) => ({
+    ...t,
+    tier: 'M1' as const,
+    strategyLabel: '主策略 M1'
+  }))
+  const m2List = (m2Score.value?.trades ?? m2Score.value?.trades_sample ?? []).map((t) => ({
+    ...t,
+    tier: 'M2' as const,
+    strategyLabel: '辅策略 M2'
+  }))
+  return [...m1List, ...m2List].sort((a, b) => b.exit_date.localeCompare(a.exit_date))
+})
+
+function exitReasonLabel(reason: string | undefined, inst?: InstCode): string {
+  const timing = inst === 'LH' ? '次日 09:00 早盘开盘平仓' : inst ? '当晚 21:00 夜盘开盘平仓' : '下一交易日开盘平仓'
+  if (!reason) return '—'
+  if (reason.startsWith('CLOSE_STOP')) return `收盘破位止损 · ${timing}`
+  if (reason.startsWith('REVERSE_STRONG_FACT')) return `反向强干货 · ${timing}`
+  if (reason.startsWith('MATURED_')) return `满期平仓信号 · ${timing}`
+  return reason
+}
+
+function exitOpenSlotLabel(inst: InstCode): string {
+  return inst === 'LH' ? '次日 09:00 早盘开盘平' : '当晚 21:00 夜盘开盘平'
+}
 const seatOverlay = computed(() => data.value?.latest_signal.smart_money_overlay)
 const seatTierLabels: Record<SeatTier, string> = {
   RESONANCE_BOOST: '共振确认 · 建议 1.25x',
@@ -287,28 +325,32 @@ function sealedM3Label(row?: LedgerSummaryItem['m1'][InstCode]): string {
 }
 
 function actionMeta(action: string | undefined): { label: string; cls: string } {
-  switch (action) {
-    case 'LONG':
-      return { label: '顺势做多', cls: 'act-long' }
-    case 'SHORT':
-      return { label: '顺势做空', cls: 'act-short' }
-    case 'HOLD_LOCKED':
-      return { label: '锁仓持有中', cls: 'act-hold' }
-    case 'SKIP_FLOOR_GUARD':
-      return { label: '地板保护 · 禁追空', cls: 'act-guard' }
-    case 'SKIP_CEILING_GUARD':
-      return { label: '山顶保护 · 禁追多', cls: 'act-guard' }
-    case 'SKIP_SEASONAL_MISMATCH':
-      return { label: '季节性反常 · 拦截', cls: 'act-guard' }
-    default:
-      return { label: '无干货 / 抵消观望', cls: 'act-skip' }
-  }
+  if (!action) return { label: '无干货 / 抵消观望', cls: 'act-skip' }
+  if (action === 'LONG') return { label: '顺势做多', cls: 'act-long' }
+  if (action === 'SHORT') return { label: '顺势做空', cls: 'act-short' }
+  if (action.startsWith('LONG+')) return { label: '平空反手做多 · 次日开盘', cls: 'act-long' }
+  if (action.startsWith('SHORT+')) return { label: '平多反手做空 · 次日开盘', cls: 'act-short' }
+  if (action === 'HOLD_LOCKED') return { label: '锁仓持有中', cls: 'act-hold' }
+  if (action.startsWith('EXIT_CLOSE_STOP')) return { label: '收盘破位止损 · 次日开盘离场', cls: 'act-guard' }
+  if (action.startsWith('EXIT_REVERSE_STRONG_FACT')) return { label: '反向强干货 · 次日开盘离场', cls: 'act-guard' }
+  if (action.startsWith('EXIT_MATURED')) return { label: '满期平仓信号 · 次日开盘离场', cls: 'act-guard' }
+  if (action === 'SKIP_FLOOR_GUARD') return { label: '地板保护 · 禁追空', cls: 'act-guard' }
+  if (action === 'SKIP_CEILING_GUARD') return { label: '山顶保护 · 禁追多', cls: 'act-guard' }
+  if (action === 'SKIP_SEASONAL_MISMATCH') return { label: '季节性反常 · 拦截', cls: 'act-guard' }
+  if (action === 'SKIP_SESSION_NA') return { label: '非本时段 · 看晚盘主档', cls: 'act-skip' }
+  return { label: '无干货 / 抵消观望', cls: 'act-skip' }
 }
 
 function m2ActionMeta(action: string | undefined): { label: string; cls: string } {
+  if (!action) return { label: '情绪未极端 · 观望', cls: 'act-skip' }
   if (action === 'LONG') return { label: '恐慌抄底 · 反手做多', cls: 'act-long' }
   if (action === 'SHORT') return { label: '狂热摸顶 · 反手做空', cls: 'act-short' }
+  if (action.startsWith('LONG+')) return { label: '平仓反手做多 · 次日开盘', cls: 'act-long' }
+  if (action.startsWith('SHORT+')) return { label: '平仓反手做空 · 次日开盘', cls: 'act-short' }
   if (action === 'HOLD_LOCKED') return { label: '锁仓持有中', cls: 'act-hold' }
+  if (action.startsWith('EXIT_CLOSE_STOP')) return { label: '收盘破位止损 · 次日开盘离场', cls: 'act-guard' }
+  if (action.startsWith('EXIT_MATURED')) return { label: '满期平仓信号 · 次日开盘离场', cls: 'act-guard' }
+  if (action === 'SKIP_SESSION_NA') return { label: '非本时段 · 看晚盘主档', cls: 'act-skip' }
   return { label: '情绪未极端 · 观望', cls: 'act-skip' }
 }
 
@@ -473,7 +515,7 @@ function fmtBjt(iso: string | undefined): string {
               <b>③ 三道保命符防追高杀跌</b>：<b>双地板不追空</b>（价格和行业利润同时跌进最低 15%）、<b>双山顶不追多</b>（同时冲进最高 85%）、<b>季节性反常不做</b>（例如字面写累库，但其实比往年同月累得少得多）。
             </li>
             <li>
-              <b>④ 止损只看收盘价、最多亏 5%</b>：盘中上下插针洗盘不管，<b>只看每天下午 15:00 收盘价</b>；收盘浮亏超止损线（最多不超过 5%）或爆出反向重大干货，次日开盘离场；否则最多拿满 10 个交易日平仓。
+              <b>④ 止损只看收盘价、所有平仓均在收盘后发信号、下一交易日开盘执行</b>：盘中上下插针洗盘不管，<b>只看每天下午 15:00 收盘价</b>；收盘浮亏超止损线（最多不超过 5%）、爆出反向重大干货，或拿满 10 个交易日收盘，均在当日收盘后（20:05）发出平仓信号，统一于<b>下一交易日开盘价</b>离场（<b>有夜盘的玻璃/焦煤/纯碱在交易所归属第二交易日，即当晚 21:00 夜盘开盘平仓；无夜盘的生猪为次一交易日 09:00 早盘开盘平仓</b>）。
             </li>
           </ul>
         </div>
@@ -544,8 +586,8 @@ function fmtBjt(iso: string | undefined): string {
             </div>
             <p class="guide-p">
               AI 会给每条快讯的情绪打分（明显唱空恐慌记 <code>-1/-2</code>，狂热吹捧记 <code>+1/+2</code>，普通报道记 <code>0</code>）。
-              当同一天大家一窝蜂唱空、<b>情绪分累加到 -2 分及以下 → 视为过度恐慌，次日开盘反手抄底做多</b>；
-              当一窝蜂吹捧、<b>累加到 +2 分及以上 → 视为过度狂热，反手摸顶做空</b>。情绪脉冲去得快，所以<b>最长只拿 5 个交易日</b>，止损同样只看收盘价且最多不超过 5%。
+              当同一天大家一窝蜂唱空、<b>情绪分累加到 -2 分及以下 → 视为过度恐慌，下一交易日开盘反手抄底做多</b>；
+              当一窝蜂吹捧、<b>累加到 +2 分及以上 → 视为过度狂热，反手摸顶做空</b>。情绪脉冲去得快，所以<b>拿满 5 个交易日收盘后即发出平仓信号、于下一交易日开盘离场</b>（有夜盘的玻璃/焦煤/纯碱为当晚 21:00 夜盘开盘，无夜盘的生猪为次日 09:00 早盘开盘），止损同样只看收盘价且最多不超过 5%。
             </p>
           </div>
 
@@ -814,7 +856,8 @@ function fmtBjt(iso: string | undefined): string {
                   <th>锁定合约</th>
                   <th>方向</th>
                   <th>信号发出日</th>
-                  <th>进场参考价</th>
+                  <th>进场开盘价</th>
+                  <th>持仓进度 / 最新收盘浮盈</th>
                   <th>收盘止损比例</th>
                   <th>收盘止损触发价</th>
                   <th>最长持有上限</th>
@@ -835,19 +878,68 @@ function fmtBjt(iso: string | undefined): string {
                       {{ pos.side === 'LONG' ? '做多 LONG' : '做空 SHORT' }}
                     </span>
                   </td>
-                  <td>{{ pos.signal_date }} ({{ pos.session === 'evening' ? '晚盘前' : '早盘前' }})</td>
-                  <td class="mono">{{ pos.entry_ref_price }}</td>
+                  <td>{{ pos.signal_date }} ({{ pos.session === 'evening' ? '晚盘后' : '早盘前' }})</td>
+                  <td class="mono">
+                    {{ pos.entry_open_price ?? pos.entry_ref_price }}
+                    <small v-if="pos.entry_date" class="muted">({{ pos.entry_date.slice(5) }})</small>
+                  </td>
+                  <td class="mono">
+                    <template v-if="pos.held_days != null">
+                      <span>{{ pos.held_days }}/{{ pos.horizon_trading_days }} 日 · </span>
+                      <b :class="(pos.unrealized_net5 ?? 0) >= 0 ? 'red' : 'green'">{{ pct2Signed(pos.unrealized_net5) }}</b>
+                      <small v-if="pos.pending_state === 'EXIT_SIGNALED_WAIT_NEXT_OPEN'" class="muted">（已发平仓信号·待次日开盘）</small>
+                    </template>
+                    <span v-else class="muted">待开盘进场</span>
+                  </td>
                   <td class="mono">-{{ pct1(pos.stop_pct) }}</td>
                   <td class="mono">
                     <b>{{ pos.stop_close_price ?? '—' }}</b>
                     <small class="muted">（仅看收盘）</small>
                   </td>
-                  <td>{{ pos.horizon_trading_days }} 个交易日</td>
+                  <td>{{ pos.horizon_trading_days }} 个交易日（{{ exitOpenSlotLabel(pos.instrument) }}）</td>
                   <td class="mono muted">{{ fmtBjt(pos.sealed_at_bjt) }}</td>
                 </tr>
               </tbody>
             </table>
           </div>
+
+          <template v-if="allMaturedTrades.length">
+            <div class="sub-head-line">
+              <h3 class="sub-h3">已平仓结算交易明细（收盘后发出平仓信号 · 有夜盘品种当晚 21:00 夜盘开盘 / 无夜盘生猪次日 09:00 早盘开盘成交 · 已扣 5 bps）</h3>
+            </div>
+            <div class="scroll-x">
+              <table>
+                <thead>
+                  <tr>
+                    <th>所属策略</th>
+                    <th>品种 / 合约</th>
+                    <th>方向</th>
+                    <th>进场日 @ 开盘价</th>
+                    <th>平仓信号触发日 / 原因与执行时点</th>
+                    <th>实际平仓日 @ 开盘价</th>
+                    <th>净收益 (扣5bps)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="tr in allMaturedTrades" :key="tr.tier + tr.instrument + tr.entry_date">
+                    <td>
+                      <span :class="['tier-badge', tr.tier === 'M1' ? 'm1' : 'm2']">{{ tr.strategyLabel }}</span>
+                    </td>
+                    <td><b>{{ INST_LABELS[tr.instrument] || tr.instrument }}</b> <span class="mono muted">{{ tr.contract }}</span></td>
+                    <td>
+                      <span :class="['act-pill sm', tr.side > 0 ? 'act-long' : 'act-short']">
+                        {{ tr.side > 0 ? '做多 LONG' : '做空 SHORT' }}
+                      </span>
+                    </td>
+                    <td class="mono">{{ tr.entry_date }} @ {{ tr.entry_price ?? '—' }}</td>
+                    <td>{{ tr.trigger_date ?? '—' }} · {{ exitReasonLabel(tr.exit_reason, tr.instrument) }}</td>
+                    <td class="mono">{{ tr.exit_date }} @ {{ tr.exit_price ?? '—' }}</td>
+                    <td class="mono"><b :class="tr.net5 >= 0 ? 'red' : 'green'">{{ pct2Signed(tr.net5) }}</b></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
 
           <h3 class="sub-h3">每日盘前锁定记录表（带防篡改指纹）</h3>
           <p class="desc">每个品种的 M3 标签显示当批封存的仓位倍数或观察状态。缺少 M3 数据的批次显示「未记录」。</p>

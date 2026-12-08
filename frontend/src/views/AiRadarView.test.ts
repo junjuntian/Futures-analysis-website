@@ -267,6 +267,73 @@ describe('AiRadarView', () => {
     w.unmount()
   })
 
+  it('正确展示收盘后发出平仓/反手信号的次日开盘文案及已平仓结算明细', async () => {
+    const payload = {
+      ...SAMPLE_RADAR,
+      latest_signal: {
+        ...SAMPLE_RADAR.latest_signal,
+        strategies: {
+          'V03-M1-FundTrend-H10': {
+            ...SAMPLE_RADAR.latest_signal.strategies['V03-M1-FundTrend-H10'],
+            SA: {
+              ...SAMPLE_RADAR.latest_signal.strategies['V03-M1-FundTrend-H10'].SA,
+              action: 'SHORT+EXIT_REVERSE_STRONG_FACT(F_dedup=-2.00)',
+              side: -1,
+              score: -2.0,
+            }
+          },
+          'V03-M2-CrowdRev-H5': {
+            ...SAMPLE_RADAR.latest_signal.strategies['V03-M2-CrowdRev-H5'],
+            LH: {
+              ...SAMPLE_RADAR.latest_signal.strategies['V03-M2-CrowdRev-H5'].LH,
+              action: 'EXIT_MATURED_NEXT_OPEN(H=5)',
+              side: 0,
+              score: 0,
+            }
+          }
+        }
+      },
+      forward_score: {
+        start_date: '2026-12-01',
+        trading_days_available: 5,
+        strategies: {
+          'V03-M1-FundTrend-H10': {
+            matured_trades: 1, pending_unmatured: 1, late_invalid_rejected: 0,
+            close_stop_triggered: 0, exec_constrained_count: 0, skip_rate: 0.5,
+            win_rate_5bps: 1.0, cum_5bps: 0.0113, worst_trade_5bps: 0.0113, sharpe_5bps: 5.2,
+            trades_sample: [],
+            trades: [
+              {
+                signal_date: '2026-12-01', session: 'evening', entry_date: '2026-12-02',
+                trigger_date: '2026-12-03', exit_date: '2026-12-04', instrument: 'SA',
+                contract: 'SA2705', side: 1, entry_price: 1020.0, exit_price: 1032.0,
+                stop_pct: 0.0414, exit_reason: 'REVERSE_STRONG_FACT', execution_flag: 'OK',
+                gross: 0.0118, net5: 0.0113
+              }
+            ]
+          },
+          'V03-M2-CrowdRev-H5': SAMPLE_RADAR.forward_score.strategies['V03-M2-CrowdRev-H5']
+        }
+      }
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload }) as Response))
+    const w = mount(AiRadarView)
+    await flushPromises()
+    const t = w.text()
+    expect(t).toContain('平多反手做空 · 次日开盘')
+    expect(t).toContain('满期平仓信号 · 次日开盘离场')
+    expect(t).toContain('下一交易日开盘价离场')
+    expect(t).toContain('当晚 21:00 夜盘开盘平仓')
+    expect(t).toContain('次一交易日 09:00 早盘开盘平仓')
+    expect(t).toContain('10 个交易日（当晚 21:00 夜盘开盘平）')
+    expect(t).toContain('5 个交易日（次日 09:00 早盘开盘平）')
+    expect(t).toContain('已平仓结算交易明细')
+    expect(t).toContain('反向强干货 · 当晚 21:00 夜盘开盘平仓')
+    expect(t).toContain('2026-12-02 @ 1020')
+    expect(t).toContain('2026-12-04 @ 1032')
+    w.unmount()
+  })
+
   it('静态 JSON 读取失败时显示明确错误提示而非白屏', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 }) as Response))
     const w = mount(AiRadarView)
