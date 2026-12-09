@@ -188,13 +188,15 @@ def seat_fields(record: dict) -> dict:
 
 def enrich_open_positions(open_ledger: dict, scorer: dict | None = None) -> dict:
     """为当前在途锁仓合并真实进场开盘价、最新收盘盯市浮盈及只看收盘价的精确止损触发价。"""
-    mtm_by_strat: dict[str, dict[str, dict]] = {}
+    mtm_by_strat: dict[str, dict[tuple[str, str], dict]] = {}
     for strat_key, s_obj in ((scorer or {}).get("strategies") or {}).items():
-        by_i = {}
+        by_key = {}
         for p_item in (s_obj.get("pending_positions") or []):
-            if p_item.get("instrument"):
-                by_i[p_item["instrument"]] = p_item
-        mtm_by_strat[strat_key] = by_i
+            inst = p_item.get("instrument")
+            sig_d = str(p_item.get("signal_date") or "")
+            if inst and sig_d:
+                by_key[(sig_d, inst)] = p_item
+        mtm_by_strat[strat_key] = by_key
 
     out: dict[str, list[dict]] = {}
     for strat, by_inst in (open_ledger or {}).items():
@@ -205,7 +207,8 @@ def enrich_open_positions(open_ledger: dict, scorer: dict | None = None) -> dict
                 pos = by_inst.get(inst)
                 if not pos:
                     continue
-                mtm = mtm_map.get(inst, {})
+                sig_d = str(pos.get("signal_date") or "")
+                mtm = mtm_map.get((sig_d, inst), {})
                 side = int(pos.get("side", 0))
                 entry_ref = float(pos.get("entry_ref_price", 0.0))
                 entry_open = float(mtm.get("entry_price") or pos.get("entry_open_price") or 0.0)
@@ -217,6 +220,7 @@ def enrich_open_positions(open_ledger: dict, scorer: dict | None = None) -> dict
                         base_px * (1.0 - stop_pct) if side > 0 else base_px * (1.0 + stop_pct),
                         2,
                     )
+                pending_state = mtm.get("pending_state") or (None if mtm else "AWAITING_NEXT_OPEN")
                 item_out = {
                     "instrument": inst,
                     "name": INST_NAMES.get(inst, inst),
@@ -231,7 +235,7 @@ def enrich_open_positions(open_ledger: dict, scorer: dict | None = None) -> dict
                     "latest_close": mtm.get("latest_close"),
                     "held_days": mtm.get("held_days"),
                     "unrealized_net5": mtm.get("unrealized_net5"),
-                    "pending_state": mtm.get("pending_state"),
+                    "pending_state": pending_state,
                     "stop_pct": stop_pct,
                     "stop_close_price": stop_close_px,
                     "horizon_trading_days": pos.get("horizon_trading_days"),

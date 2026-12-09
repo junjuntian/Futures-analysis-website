@@ -444,6 +444,23 @@ function pct2Signed(v: number | null | undefined): string {
   return `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`
 }
 
+function fmtPrice(v: number | null | undefined): string {
+  if (v === null || v === undefined || !Number.isFinite(v)) return '—'
+  return v.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+}
+
+function openStateText(pos: OpenPositionItem, prefix: 'M1' | 'M2'): string {
+  const dir = pos.side === 'LONG' ? '做多' : '做空'
+  if (pos.pending_state === 'EXIT_SIGNALED_WAIT_NEXT_OPEN') return `${prefix} ${dir} · 已发平仓信号`
+  if (!pos.entry_date || pos.pending_state === 'AWAITING_NEXT_OPEN') return `${prefix} 预约 — 待开盘${dir}`
+  return `${prefix} 在途 — ${dir}中`
+}
+
+function remainingTradingDays(pos: OpenPositionItem): number | null {
+  if (pos.held_days == null || pos.horizon_trading_days == null) return null
+  return Math.max(0, pos.horizon_trading_days - pos.held_days)
+}
+
 function zText(z: number | null | undefined): string {
   if (z === null || z === undefined || !Number.isFinite(z)) return '—'
   return `${z >= 0 ? '+' : ''}${z.toFixed(2)}σ`
@@ -627,11 +644,71 @@ function fmtBjt(iso: string | undefined): string {
                 </small>
               </div>
             </template>
-            <div v-if="m1OpenByInst[inst]" class="open-ref-box m1-open">
-              <span class="tier-mini m1">M1 在途</span>
-              <span>参考 @{{ m1OpenByInst[inst]!.entry_ref_price }}</span>
-              <span>→ 收盘{{ m1OpenByInst[inst]!.side === 'LONG' ? '跌破' : '涨破' }} <b>{{ m1OpenByInst[inst]!.stop_close_price }}</b> 平仓</span>
-              <span>· 最长 {{ m1OpenByInst[inst]!.horizon_trading_days }} 日</span>
+            <div v-if="m1OpenByInst[inst]" class="pos-summary-box m1-open" data-testid="m1-open-summary">
+              <div class="pos-sum-head">
+                <span class="pos-sum-title">
+                  <span :class="['pos-dot', m1OpenByInst[inst]!.side === 'LONG' ? 'red' : 'green']" />
+                  <b>{{ openStateText(m1OpenByInst[inst]!, 'M1') }}</b>
+                </span>
+                <span v-if="m1OpenByInst[inst]!.pending_state === 'EXIT_SIGNALED_WAIT_NEXT_OPEN'" class="mini-tag act-guard">
+                  {{ exitOpenSlotLabel(inst) }}
+                </span>
+              </div>
+
+              <div class="pos-pnl-row">
+                <template v-if="m1OpenByInst[inst]!.unrealized_net5 != null">
+                  <b :class="['pos-pnl-big', m1OpenByInst[inst]!.unrealized_net5! >= 0 ? 'red' : 'green']">
+                    {{ pct2Signed(m1OpenByInst[inst]!.unrealized_net5) }}
+                  </b>
+                  <span class="pos-pnl-note">
+                    浮动盈亏（扣 5 bps<template v-if="m1OpenByInst[inst]!.latest_price_date"> · 截至 {{ m1OpenByInst[inst]!.latest_price_date }}</template>）
+                  </span>
+                </template>
+                <span v-else class="pos-pnl-wait">待下一交易日开盘成交</span>
+              </div>
+
+              <div class="pos-kv-list">
+                <div v-if="m1OpenByInst[inst]!.latest_close != null" class="pos-kv">
+                  <span class="k">收盘价</span>
+                  <span class="v">{{ fmtPrice(m1OpenByInst[inst]!.latest_close) }} · {{ m1OpenByInst[inst]!.locked_contract }}</span>
+                </div>
+                <div class="pos-kv">
+                  <span class="k">进场</span>
+                  <span class="v">
+                    <template v-if="m1OpenByInst[inst]!.entry_date">
+                      {{ m1OpenByInst[inst]!.entry_date }} @ {{ fmtPrice(m1OpenByInst[inst]!.entry_open_price ?? m1OpenByInst[inst]!.entry_ref_price) }}
+                    </template>
+                    <template v-else>
+                      信号 {{ m1OpenByInst[inst]!.signal_date }} · 参考 @ {{ fmtPrice(m1OpenByInst[inst]!.entry_ref_price) }}
+                    </template>
+                  </span>
+                </div>
+                <div class="pos-kv">
+                  <span class="k">方向</span>
+                  <span :class="['v', m1OpenByInst[inst]!.side === 'LONG' ? 'red' : 'green']">
+                    <b>{{ m1OpenByInst[inst]!.side === 'LONG' ? '做多' : '做空' }}</b>
+                  </span>
+                </div>
+                <div class="pos-kv">
+                  <span class="k">持有</span>
+                  <span class="v">
+                    <template v-if="m1OpenByInst[inst]!.held_days != null">
+                      已持 {{ m1OpenByInst[inst]!.held_days }} 个交易日 · 还剩 {{ remainingTradingDays(m1OpenByInst[inst]!) }} 日
+                    </template>
+                    <template v-else>
+                      最长 {{ m1OpenByInst[inst]!.horizon_trading_days }} 个交易日
+                    </template>
+                  </span>
+                </div>
+                <div class="pos-kv">
+                  <span class="k">收盘止损</span>
+                  <span class="v">
+                    {{ m1OpenByInst[inst]!.side === 'LONG' ? '跌破' : '涨破' }}
+                    <b>{{ fmtPrice(m1OpenByInst[inst]!.stop_close_price) }}</b>
+                    触发平仓
+                  </span>
+                </div>
+              </div>
             </div>
             <div v-else-if="m2OpenByInst[inst]" class="open-ref-box m2-cross-hint">
               <span class="tier-mini m2">防看串提示</span>
@@ -675,9 +752,53 @@ function fmtBjt(iso: string | undefined): string {
               </div>
               <div class="m2-row2">
                 <span>收盘止损：<b>-{{ pct1(m2Map[inst]?.stop_pct_close_only) }}</b></span>
-                <span v-if="m2OpenByInst[inst]" class="red">
-                  <b>M2 在途 @{{ m2OpenByInst[inst]!.entry_ref_price }}</b>（收盘破 {{ m2OpenByInst[inst]!.stop_close_price }} 止损 · 最长 5 日）
-                </span>
+              </div>
+              <div v-if="m2OpenByInst[inst]" class="pos-summary-box m2-open" data-testid="m2-open-summary">
+                <div class="pos-sum-head">
+                  <span class="pos-sum-title">
+                    <span :class="['pos-dot', m2OpenByInst[inst]!.side === 'LONG' ? 'red' : 'green']" />
+                    <b>{{ openStateText(m2OpenByInst[inst]!, 'M2') }}</b>
+                  </span>
+                  <b
+                    v-if="m2OpenByInst[inst]!.unrealized_net5 != null"
+                    :class="['pos-pnl-mid', m2OpenByInst[inst]!.unrealized_net5! >= 0 ? 'red' : 'green']"
+                  >
+                    {{ pct2Signed(m2OpenByInst[inst]!.unrealized_net5) }}
+                  </b>
+                  <span v-else class="pos-pnl-wait sm">待开盘成交</span>
+                </div>
+                <div class="pos-kv-list">
+                  <div v-if="m2OpenByInst[inst]!.latest_close != null" class="pos-kv">
+                    <span class="k">收盘价</span>
+                    <span class="v">{{ fmtPrice(m2OpenByInst[inst]!.latest_close) }} · {{ m2OpenByInst[inst]!.locked_contract }}</span>
+                  </div>
+                  <div class="pos-kv">
+                    <span class="k">进场</span>
+                    <span class="v">
+                      <template v-if="m2OpenByInst[inst]!.entry_date">
+                        {{ m2OpenByInst[inst]!.entry_date }} @ {{ fmtPrice(m2OpenByInst[inst]!.entry_open_price ?? m2OpenByInst[inst]!.entry_ref_price) }}
+                      </template>
+                      <template v-else>
+                        信号 {{ m2OpenByInst[inst]!.signal_date }} · 参考 @ {{ fmtPrice(m2OpenByInst[inst]!.entry_ref_price) }}
+                      </template>
+                    </span>
+                  </div>
+                  <div class="pos-kv">
+                    <span class="k">持有</span>
+                    <span class="v">
+                      <template v-if="m2OpenByInst[inst]!.held_days != null">
+                        已持 {{ m2OpenByInst[inst]!.held_days }} / {{ m2OpenByInst[inst]!.horizon_trading_days }} 日（还剩 {{ remainingTradingDays(m2OpenByInst[inst]!) }} 日）
+                      </template>
+                      <template v-else>
+                        最长 {{ m2OpenByInst[inst]!.horizon_trading_days }} 个交易日
+                      </template>
+                    </span>
+                  </div>
+                  <div class="pos-kv">
+                    <span class="k">收盘止损</span>
+                    <span class="v">{{ m2OpenByInst[inst]!.side === 'LONG' ? '跌破' : '涨破' }} <b>{{ fmtPrice(m2OpenByInst[inst]!.stop_close_price) }}</b></span>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1245,6 +1366,28 @@ function fmtBjt(iso: string | undefined): string {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-variant-numeric: tabular-nums;
 }
 .m2-cross-hint { border-color: var(--tv-warn); color: var(--tv-text-secondary); }
+
+.pos-summary-box {
+  margin-top: 10px; padding: 11px 12px; border-radius: 6px;
+  background: var(--tv-bg-card); border: 1px solid var(--tv-border);
+  font-variant-numeric: tabular-nums;
+}
+.pos-summary-box.m2-open { margin-top: 8px; padding: 9px 10px; }
+.pos-sum-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.pos-sum-title { display: inline-flex; align-items: center; gap: 7px; font-size: 13.5px; color: var(--tv-text); }
+.pos-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.pos-dot.red { background: var(--tv-up); }
+.pos-dot.green { background: var(--tv-down); }
+.pos-pnl-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 4px 0 8px; }
+.pos-pnl-big { font-size: 26px; font-weight: 700; line-height: 1.15; letter-spacing: -0.01em; }
+.pos-pnl-mid { font-size: 18px; font-weight: 700; line-height: 1.2; }
+.pos-pnl-note { font-size: 11.5px; color: var(--tv-text-muted); }
+.pos-pnl-wait { font-size: 13px; font-weight: 600; color: var(--tv-text-secondary); }
+.pos-pnl-wait.sm { font-size: 12px; }
+.pos-kv-list { border-top: 1px solid var(--tv-border); padding-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+.pos-kv { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 12.5px; line-height: 1.45; }
+.pos-kv .k { color: var(--tv-text-secondary); white-space: nowrap; }
+.pos-kv .v { text-align: right; color: var(--tv-text); }
 
 .m2-subbar { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--tv-border); }
 .m2-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }

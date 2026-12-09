@@ -396,6 +396,52 @@ describe('AiRadarView', () => {
     w.unmount()
   })
 
+  it('在途卡片清晰展示方向、大号浮盈亏、进场时间与价格、最新收盘及持有进度', async () => {
+    const m1 = 'V03-M1-FundTrend-H10'
+    const m2 = 'V03-M2-CrowdRev-H5'
+    const payload = {
+      ...SAMPLE_RADAR,
+      open_positions: {
+        [m1]: [
+          {
+            instrument: 'FG', name: '玻璃 FG', signal_date: '2026-12-04', session: 'evening',
+            side: 'SHORT', locked_contract: 'FG2703', entry_ref_price: 885, entry_open_price: 885,
+            entry_date: '2026-12-07', latest_price_date: '2026-12-08', latest_close: 863,
+            held_days: 2, unrealized_net5: 0.02435875, pending_state: 'HOLDING',
+            stop_pct: 0.0468, stop_close_price: 926.42, horizon_trading_days: 10,
+            sealed_at_bjt: '2026-12-04T20:06:02+08:00',
+          },
+        ],
+        [m2]: [
+          {
+            instrument: 'LH', name: '生猪 LH', signal_date: '2026-12-08', session: 'evening',
+            side: 'SHORT', locked_contract: 'LH2703', entry_ref_price: 9055, entry_open_price: null,
+            entry_date: null, latest_price_date: null, latest_close: null,
+            held_days: null, unrealized_net5: null, pending_state: 'AWAITING_NEXT_OPEN',
+            stop_pct: 0.05, stop_close_price: 9507.75, horizon_trading_days: 5,
+            sealed_at_bjt: '2026-12-08T20:06:02+08:00',
+          },
+        ],
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload }) as Response))
+    const w = mount(AiRadarView)
+    await flushPromises()
+    const m1Box = w.get('[data-testid="m1-open-summary"]')
+    expect(m1Box.text()).toContain('M1 在途 — 做空中')
+    expect(m1Box.text()).toContain('+2.44%')
+    expect(m1Box.text()).toContain('2026-12-07 @ 885')
+    expect(m1Box.text()).toContain('863 · FG2703')
+    expect(m1Box.text()).toContain('已持 2 个交易日 · 还剩 8 日')
+    expect(m1Box.text()).toContain('涨破 926.42 触发平仓')
+
+    const m2Box = w.get('[data-testid="m2-open-summary"]')
+    expect(m2Box.text()).toContain('M2 预约 — 待开盘做空')
+    expect(m2Box.text()).toContain('待开盘成交')
+    expect(m2Box.text()).toContain('信号 2026-12-08 · 参考 @ 9,055')
+    w.unmount()
+  })
+
   it('静态 JSON 读取失败时显示明确错误提示而非白屏', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 }) as Response))
     const w = mount(AiRadarView)
