@@ -466,6 +466,10 @@ select s.c1 cur_c1, s.c2 cur_c2, s.trade_date cur_date, f.c1, f.c2,
     on f.i1 = k.i1 and f.m1 = k.m1 and f.i2 = k.i2 and f.m2 = k.m2
    and f.ydiff = (k.y2 - k.y1)
    and f.c1 <> s.c1
+   -- DEC-269(2026-12-09 V04-ARB-DEEP 前视排雷):历史快照日 s.trade_date 只能使用
+   -- 在当日或之前已彻底走完散户窗口的往年模板实例,杜绝回测/历史模式偷看未来年份。
+   -- 对实时最新交易日无影响(max_date >= win_end 已在 hist_win 保证)。
+   and f.win_end <= s.trade_date
   cross join lateral (
       select make_date(q.y, q.m, least(q.dd, q.mdays)) d from (
         select extract(year from f.win_start)::int y,

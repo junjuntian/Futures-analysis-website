@@ -28,6 +28,16 @@ import {
   tradeDirection
 } from '../revert'
 import { edgeOf, offsetText, reachUnavailable, shelfLabel } from '../shelf'
+import {
+  bufferedStopS1,
+  isPositiveWatchPool,
+  m3SpreadOverlay,
+  negSpreadBuyRisk,
+  poolResearchInfo,
+  warehouseReceiptInfo,
+  type RadarSeatRow,
+  type RadarSmartMoneySnapshot
+} from '../spreadRiskGuard'
 import { useAuthStore } from '../stores/auth'
 
 // 阈值：落在区间两端多少算触发。括号里是 2026-08-11 生产快照上的真实触发数（共 91 组），
@@ -49,6 +59,9 @@ const showQuiet = ref(false)
 const onlyNew = ref(false)
 // 只看今天的进场信号:每天盘后勾上它,列表要么是空的,要么就是今天该动手的单子。
 const onlyEntry = ref(false)
+// DEC-269(V04-ARB-DEEP-R1 零前视普查):一键隐藏 8 个历史负期望淘汰池(JM/FU/MA/SA跨月/FG跨月/IH/AP),
+// 仅保留正期望核心观察池(SC/FG-SA/LH/I/JD)。默认关闭,完整保留全量视图。
+const onlyWatchPools = ref(false)
 // 历史信号(DEC-070):一次取回全部快照日,只列历来的 ⚡ 进场行——
 // 运营者要回看信号不必逐个日期点选。
 const historyMode = ref(false)
@@ -98,6 +111,7 @@ onMounted(() => {
   void loadFundFlow()
   void loadBounce()
   void loadJdRoll()
+  void loadRadarSmartMoney()
 })
 watch([threshold, tradeDate, historyMode], () => void load())
 
@@ -153,6 +167,7 @@ const filtered = computed(() => {
       // 让它们跟着一起消失会让人以为下面那半屏也被过滤了。
       if (onlyNew.value && item.alert && !item.is_new_alert) return false
       if (onlyEntry.value && !isEntry(item)) return false
+      if (onlyWatchPools.value && !isPositiveWatchPool(item)) return false
       return true
     })
     // 干净的进场信号最上,信号差的进场其次,其余按离中线远近排(运营者要求)。
@@ -222,7 +237,7 @@ const historyDays = computed(() => new Set(fired.value.map((item) => item.trade_
 // 当前模式不翻页——当天的列表本来就该一眼看全。
 const HISTORY_PAGE_SIZE = 20
 const historyPage = ref(1)
-watch([historyMode, varietyFilter, direction], () => {
+watch([historyMode, varietyFilter, direction, onlyWatchPools], () => {
   historyPage.value = 1
 })
 const pagedFired = computed(() => {
@@ -489,6 +504,36 @@ async function loadJdRoll() {
   }
 }
 
+const radarSmartMoney = ref<RadarSmartMoneySnapshot | null>(null)
+
+async function loadRadarSmartMoney() {
+  try {
+    const res = await fetch(`/smart-money/v03_ai_radar.json?t=${Date.now()}`)
+    if (!res.ok) return
+    const data = (await res.json()) as {
+      latest_signal?: {
+        signal_date?: string | null
+        smart_money_overlay?: {
+          by_instrument?: Record<string, RadarSeatRow | undefined>
+        } | null
+      }
+    }
+    const overlay = data.latest_signal?.smart_money_overlay
+    if (!overlay?.by_instrument) return
+    radarSmartMoney.value = {
+      signal_date: data.latest_signal?.signal_date ?? null,
+      by_instrument: overlay.by_instrument
+    }
+  } catch {
+    // 公开席位 M3 仅为只读参考层,取不到时优雅降级不影响套利监控主体
+  }
+}
+
+function fmtS1Level(v: number): string {
+  const rounded = Math.round(v)
+  return rounded > 0 ? `+${rounded.toLocaleString('zh-CN')}` : rounded.toLocaleString('zh-CN')
+}
+
 async function loadFundFlow() {
   try {
     const res = await fetch(`/smart-money/pair_fgsa.json?t=${Date.now()}`)
@@ -661,6 +706,60 @@ function openDetail(item: SpreadMonitorItem) {
         带 <strong>⚠ 信号差</strong> 的是 20 日内反复拐头的组合——降档仓位或放过。
         没有徽标的报警，当风景。
       </p>
+
+      <details class="v04-research-box">
+        <summary>
+          📊 <strong>V04 零前视套利研究与风控总档案</strong>（2026-12-09 封存 · DEC-269 · 1,307 条点时信号实证 · 点击展开/收起）
+        </summary>
+        <div class="v04-research-body">
+          <p class="v04-lead">
+            <strong>核心排雷结论</strong>：已修复历史导出 SQL 遗漏 <code>win_end &lt;= trade_date</code> 的前视偏差。在严格零前视 2019–2026（5 bps）点时实测下，
+            15 个套利池目前 <strong>0 个达到可无脑自动实盘的 PASS_READY</strong>，划分为 <strong>7 个正期望核心观察池</strong> 与 <strong>8 个历史负期望淘汰池</strong>，所有页面增强层均保持只读风控与前瞻观察。
+          </p>
+          <div class="v04-grid">
+            <div class="v04-card ok">
+              <div class="v04-card-title">🟡 7 个正期望核心观察池（WATCH_ONLY）</div>
+              <ul>
+                <li><b>SC 原油跨月</b>：+130.3% · 夏普 0.57（保税仓单长期有效）</li>
+                <li><b>FG-SA 玻纯跨品种</b>：+58.0%，叠 M3 <b>+122.9%</b>（工厂利润锚）</li>
+                <li><b>LH 生猪跨月</b>：+66.1%，叠 M3 <b>+80.5%</b>（正价差反套主力）</li>
+                <li><b>I 铁矿石跨月</b>：+42.3% · 夏普 0.36（05-09 同周期可滚仓）</li>
+                <li><b>JD 鸡蛋跨月</b>：纯 A0 −6.8%，叠 M3 翻正 +0.2%（须避负价差正套）</li>
+                <li><b>跨品种研究观察（D3C）</b>：FU-SC 裂解 +17.9%（夏普 0.52）、I-JM 炉料 +7.5%</li>
+              </ul>
+            </div>
+            <div class="v04-card warn">
+              <div class="v04-card-title">🔴 8 个历史负期望淘汰池（REJECT · 建议避坑）</div>
+              <ul>
+                <li><b>JM 焦煤跨月</b>：<b>−80.1%</b>（119 笔，正套 −28.5% / 反套 −84.6% 全亏，逐交割月注销）</li>
+                <li><b>FU 燃油跨月</b>：−75.6% · <b>MA 甲醇跨月</b>：−52.6%</li>
+                <li><b>SA 纯碱跨月</b>：−30.1% · <b>FG 玻璃跨月</b>：−19.4%（单数月每两月集中注销，只看 FG-SA 跨品种）</li>
+                <li><b>AU-AG 金银比</b>：−9.5% · <b>IH 上证50</b>：−6.7% · <b>AP 苹果</b>：−3.6%</li>
+              </ul>
+            </div>
+            <div class="v04-card info">
+              <div class="v04-card-title">🛡️ 三条零前视硬风控护栏（已接入下方行内）</div>
+              <ul>
+                <li><b>① 仓单与负价差正套红牌</b>：仅可滚仓工业品（SC、同周期 MA/I/FU）负价差正套为正（+3.1%）；跨注销月（FG/SA 胜率 5.9%）、逐月注销（JM）与生鲜（LH/JD）负价差正套全线失血，原六池剔除后从 −73.3% 提至 +2.6%（BH-FDR q=0.0038）。</li>
+                <li><b>② S1 缓冲止损 + 6% 并发帽</b>：单笔 ≤1% 风险、并发总风险 ≤6%，止损用 <code>极值 + 0.5×历年常态MAE</code>，原六池 1x 账户由 −34.7% / MDD −63.7% 改善至 <b>+11.6% / MDD −35.1%</b>（全库十二池 MDD −24.0%）。</li>
+                <li><b>③ 公开席位 M3 只读边界</b>：原六池顺向均值 +0.84% vs 逆向 −1.34%（双侧 p=0.0060），全库 12 池 p=0.0210；仅作方向印证与逆向警示，<b>严禁用于放大负期望池仓位</b>。</li>
+              </ul>
+            </div>
+            <div class="v04-card ban">
+              <div class="v04-card-title">⛔ 已证伪黑名单（勿重复试错）</div>
+              <ul>
+                <li><b>F1 三禾基本面/基差直接过滤套利</b>：方向差 p=0.798/0.550（纯随机），接入反亏 −18%~−53%。</li>
+                <li><b>产业 AI 雷达 4B 语义顺向过滤套利</b>：顺向 3 笔全止损（−3.09%）。</li>
+                <li><b>用跨月套利替代 M1 单边持仓（D4）</b>：31 笔 M1 收益从 +55.5% 摔至 −3.9%，主升浪利润被对冲。</li>
+                <li><b>日间动态调权 C1</b>：持仓期反复调权产生高换手滑点，仅保留零日间换手的入场锁权口径。</li>
+              </ul>
+            </div>
+          </div>
+          <p class="v04-foot">
+            完整离线证据归档于网站仓 <code>docs/V04_ARB_RESEARCH_SUMMARY.md</code> 及策略仓 <code>env/V04-ARB-DEEP/</code>（SHA256SUMS 133/133 OK · 误差 2.93×10⁻¹⁴）。
+          </p>
+        </div>
+      </details>
     </header>
 
     <el-card shadow="never" class="controls">
@@ -716,6 +815,12 @@ function openDetail(item: SpreadMonitorItem) {
         <el-checkbox v-model="onlyNew" border :disabled="historyMode">仅新触发</el-checkbox>
         <el-checkbox v-model="onlyEntry" border :disabled="historyMode">仅进场日</el-checkbox>
         <el-tooltip
+          content="DEC-269(V04-ARB-DEEP-R1 零前视普查)：一键只看 5 个站内正期望核心观察池（SC 原油 / FG-SA 玻纯跨品种 / LH 生猪 / I 铁矿 / JD 鸡蛋），屏蔽 7 个历史负期望淘汰池（JM/FU/MA/SA跨月/FG跨月/IH/AP）。"
+          placement="top"
+        >
+          <el-checkbox v-model="onlyWatchPools" border>仅正期望池</el-checkbox>
+        </el-tooltip>
+        <el-tooltip
           content="一次列出历年全部 ⚡ 进场信号(同月份模板的历年组合都在内,过期组合带灰标),新日期在前,可翻页。"
           placement="top"
         >
@@ -763,6 +868,14 @@ function openDetail(item: SpreadMonitorItem) {
               <el-tag size="small" :type="item.is_cross_variety ? 'warning' : 'info'" effect="plain">
                 {{ item.is_cross_variety ? '跨品种' : label(item.instrument_1) }}
               </el-tag>
+              <el-tooltip :content="warehouseReceiptInfo(item).detail" placement="top">
+                <span
+                  class="badge-wr"
+                  :class="warehouseReceiptInfo(item).rollable ? 'rollable' : 'non-rollable'"
+                >
+                  {{ warehouseReceiptInfo(item).label }}
+                </span>
+              </el-tooltip>
               <el-tooltip
                 v-if="item.is_new_alert"
                 content="前一交易日按同一阈值还没触发，今天才进极值区。"
@@ -848,6 +961,20 @@ function openDetail(item: SpreadMonitorItem) {
                 placement="top"
               >
                 <span class="badge-q">✓ 合格 · {{ tradeDirection(item.revert) }}价差</span>
+              </el-tooltip>
+              <el-tooltip
+                v-if="poolResearchInfo(item).tier === 'REJECT'"
+                :content="poolResearchInfo(item).detail"
+                placement="top"
+              >
+                <span class="badge-reject">{{ poolResearchInfo(item).badge }}</span>
+              </el-tooltip>
+              <el-tooltip
+                v-if="negSpreadBuyRisk(item).flagged"
+                :content="negSpreadBuyRisk(item).detail"
+                placement="top"
+              >
+                <span class="badge-negbuy">{{ negSpreadBuyRisk(item).label }}</span>
               </el-tooltip>
             </div>
 
@@ -955,6 +1082,54 @@ function openDetail(item: SpreadMonitorItem) {
                      指出旧话「非进场信号」与 ⚡ 自相矛盾,DEC-104 同款病)。 -->
                 <span class="pctile flow-tip">
                   {{ rollAt(item)!.entry_flag ? '⚡ 已升判据 · 每届一次,持到交割纪律日' : '散户强制流,背景参考' }}
+                </span>
+              </div>
+            </el-tooltip>
+
+            <el-tooltip
+              v-if="bufferedStopS1(item)"
+              content="DEC-269 · S1 缓冲止损参考（极值外扩 0.5×历年常态MAE）。V04-ARB-DEEP-R1 零前视 1x 账户实测：配合单笔风险 ≤1%、并发总风险 ≤6% 定手数，原六池由 −34.65%/MDD −63.69% 改善至 +11.56%/MDD −35.05%，全库十二池 MDD 压至 −23.96%。只读参考，不改写原有平台位止损。"
+              placement="top"
+            >
+              <div class="basis risk-s1">
+                <span class="k">S1 缓冲止损参考</span>
+                <span class="v">{{ fmtS1Level(bufferedStopS1(item)!.s1Level) }}</span>
+                <span class="pctile">距现价 {{ Math.round(bufferedStopS1(item)!.distancePts) }} 点</span>
+                <span class="pctile flow-tip">单笔≤1% · 并发帽≤6%</span>
+              </div>
+            </el-tooltip>
+
+            <el-tooltip
+              v-if="m3SpreadOverlay(item, radarSmartMoney, historyMode)"
+              :content="m3SpreadOverlay(item, radarSmartMoney, historyMode)!.detail"
+              placement="top"
+            >
+              <div class="basis fund">
+                <span class="k">公开席位 M3</span>
+                <span
+                  class="v"
+                  :class="
+                    m3SpreadOverlay(item, radarSmartMoney, historyMode)!.tone === 'aligned'
+                      ? 'm3-ok'
+                      : m3SpreadOverlay(item, radarSmartMoney, historyMode)!.tone === 'opposed'
+                        ? 'm3-warn'
+                        : ''
+                  "
+                >
+                  {{ m3SpreadOverlay(item, radarSmartMoney, historyMode)!.label }}
+                </span>
+                <span
+                  v-if="m3SpreadOverlay(item, radarSmartMoney, historyMode)!.dataDate"
+                  class="pctile"
+                >
+                  榜单 {{ m3SpreadOverlay(item, radarSmartMoney, historyMode)!.dataDate }}
+                </span>
+                <span class="pctile flow-tip">
+                  {{
+                    m3SpreadOverlay(item, radarSmartMoney, historyMode)!.cautionRejectPool
+                      ? '负期望池 · 仅参考不放仓'
+                      : '只读印证 · 不改触发'
+                  }}
                 </span>
               </div>
             </el-tooltip>
@@ -1076,6 +1251,21 @@ function openDetail(item: SpreadMonitorItem) {
               <el-tag size="small" :type="item.is_cross_variety ? 'warning' : 'info'" effect="plain">
                 {{ item.is_cross_variety ? '跨品种' : label(item.instrument_1) }}
               </el-tag>
+              <el-tooltip :content="warehouseReceiptInfo(item).detail" placement="top">
+                <span
+                  class="badge-wr"
+                  :class="warehouseReceiptInfo(item).rollable ? 'rollable' : 'non-rollable'"
+                >
+                  {{ warehouseReceiptInfo(item).label }}
+                </span>
+              </el-tooltip>
+              <el-tooltip
+                v-if="poolResearchInfo(item).tier === 'REJECT'"
+                :content="poolResearchInfo(item).detail"
+                placement="top"
+              >
+                <span class="badge-reject">历史负期望</span>
+              </el-tooltip>
             </div>
             <div class="now">{{ signedSpread(item.spread) }}</div>
           </div>
@@ -1662,6 +1852,127 @@ function openDetail(item: SpreadMonitorItem) {
   }
   .revert .basis {
     text-align: left;
+  }
+}
+
+/* DEC-269: V04 零前视研究总档案折叠卡与行内只读风控标签 */
+.v04-research-box {
+  margin-top: 12px;
+  border: 1px solid var(--tv-border, #e3e8ee);
+  border-radius: var(--tv-radius-md, 8px);
+  background: var(--tv-surface, #fff);
+  font-size: 12px;
+  line-height: 1.65;
+}
+.v04-research-box > summary {
+  padding: 9px 14px;
+  cursor: pointer;
+  color: var(--tv-text-secondary);
+  list-style: none;
+  user-select: none;
+}
+.v04-research-box > summary::-webkit-details-marker {
+  display: none;
+}
+.v04-research-body {
+  padding: 0 14px 14px;
+  border-top: 1px solid var(--tv-border, #e3e8ee);
+}
+.v04-lead {
+  margin: 10px 0 10px;
+  color: var(--tv-text-secondary);
+}
+.v04-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.v04-card {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--tv-border, #e3e8ee);
+  background: var(--tv-fill-muted, #f8fafc);
+}
+.v04-card.warn {
+  border-color: rgba(217, 142, 0, 0.35);
+}
+.v04-card.ban {
+  border-color: rgba(208, 48, 80, 0.28);
+}
+.v04-card-title {
+  font-weight: 700;
+  margin-bottom: 6px;
+  color: var(--tv-text-primary);
+}
+.v04-card ul {
+  margin: 0;
+  padding-left: 16px;
+  color: var(--tv-text-secondary);
+}
+.v04-card li {
+  margin-bottom: 3px;
+}
+.v04-foot {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--tv-text-muted);
+}
+.badge-wr {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--tv-radius-sm, 4px);
+  font-size: 11px;
+  line-height: 1.4;
+  border: 1px solid var(--tv-border, #d8dee6);
+  color: var(--tv-text-muted);
+  cursor: help;
+}
+.badge-wr.rollable {
+  border-color: rgba(37, 99, 217, 0.35);
+  color: var(--tv-blue, #2563d9);
+}
+.badge-reject {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--tv-radius-sm, 4px);
+  border: 1px solid var(--tv-border, #cbd5e1);
+  background: var(--tv-fill-muted, #f1f5f9);
+  color: var(--tv-text-muted);
+  font-size: 11px;
+  font-weight: 650;
+  cursor: help;
+}
+.badge-negbuy {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--tv-radius-sm, 4px);
+  border: 1px solid #d03050;
+  background: rgba(208, 48, 80, 0.1);
+  color: #b42318;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: help;
+}
+.basis.risk-s1 .v {
+  color: var(--tv-warn, #d98e00);
+  font-weight: 700;
+}
+.basis.fund .v.m3-ok {
+  color: var(--tv-blue, #2563d9);
+  font-weight: 700;
+}
+.basis.fund .v.m3-warn {
+  color: var(--tv-warn, #d98e00);
+  font-weight: 700;
+}
+@media (max-width: 880px) {
+  .v04-grid {
+    grid-template-columns: 1fr;
   }
 }
 </style>
