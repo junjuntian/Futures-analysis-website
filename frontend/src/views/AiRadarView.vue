@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { failureHint } from '../fetch-hint'
 
 /**
@@ -251,7 +251,11 @@ const loading = ref(true)
 
 const onlyHardFacts = ref(true)
 const instFilter = ref<'ALL' | InstCode>('ALL')
+const newsPage = ref(1)
+const newsPageSize = ref(5)
 const ledgerTab = ref<'forward' | 'baseline'>('forward')
+const ledgerPage = ref(1)
+const ledgerPageSize = ref(5)
 
 onMounted(async () => {
   try {
@@ -327,6 +331,38 @@ const filteredItems = computed(() => {
     return true
   })
 })
+
+const pagedNewsItems = computed(() => {
+  const start = (newsPage.value - 1) * newsPageSize.value
+  return filteredItems.value.slice(start, start + newsPageSize.value)
+})
+
+watch([onlyHardFacts, instFilter], () => {
+  newsPage.value = 1
+})
+watch(() => Math.ceil(filteredItems.value.length / newsPageSize.value), (pages, previousPages) => {
+  if (pages < previousPages) newsPage.value = 1
+})
+
+function changeNewsPageSize(size: number) {
+  newsPageSize.value = size
+  newsPage.value = 1
+}
+
+const ledgerHistory = computed(() => data.value?.ledger_history ?? [])
+const pagedLedgerHistory = computed(() => {
+  const start = (ledgerPage.value - 1) * ledgerPageSize.value
+  return ledgerHistory.value.slice(start, start + ledgerPageSize.value)
+})
+
+watch(() => Math.ceil(ledgerHistory.value.length / ledgerPageSize.value), (pages) => {
+  ledgerPage.value = Math.min(ledgerPage.value, Math.max(1, pages))
+})
+
+function changeLedgerPageSize(size: number) {
+  ledgerPageSize.value = size
+  ledgerPage.value = 1
+}
 
 const m1Score = computed(() => data.value?.forward_score?.strategies[M1_KEY] ?? null)
 const m2Score = computed(() => data.value?.forward_score?.strategies[M2_KEY] ?? null)
@@ -984,7 +1020,7 @@ function fmtBjt(iso: string | undefined): string {
 
         <div v-if="!filteredItems.length" class="empty-tip">当前筛选条件下暂无快讯记录。</div>
         <div v-else class="news-list">
-          <article v-for="item in filteredItems" :key="item.id" class="news-card">
+          <article v-for="item in pagedNewsItems" :key="item.id" class="news-card">
             <div class="news-meta">
               <span class="inst-tag">{{ INST_LABELS[item.inst] || item.inst }}</span>
               <span :class="['f-pill', fBadge(item.f).cls]">{{ fBadge(item.f).text }}</span>
@@ -997,6 +1033,17 @@ function fmtBjt(iso: string | undefined): string {
             <h3 class="news-title">{{ item.title }}</h3>
             <p class="news-body">{{ item.text }}</p>
           </article>
+        </div>
+        <div v-if="filteredItems.length > 0" class="pager" data-testid="news-pager">
+          <el-pagination
+            v-model:current-page="newsPage"
+            :page-size="newsPageSize"
+            :page-sizes="[5, 10, 20, 50]"
+            :total="filteredItems.length"
+            layout="total, sizes, prev, pager, next, jumper"
+            background
+            @size-change="changeNewsPageSize"
+          />
         </div>
       </section>
 
@@ -1167,7 +1214,7 @@ function fmtBjt(iso: string | undefined): string {
 
           <h3 class="sub-h3">每日盘前锁定记录表（带防篡改指纹）</h3>
           <p class="desc">每个品种的 M3 标签显示当批封存的仓位倍数或观察状态。缺少 M3 数据的批次显示「未记录」。</p>
-          <div class="scroll-x">
+          <div class="scroll-x" data-testid="sealed-ledger">
             <table>
               <thead>
                 <tr>
@@ -1179,7 +1226,7 @@ function fmtBjt(iso: string | undefined): string {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="row in data.ledger_history" :key="row.signal_date + '-' + row.session">
+                <tr v-for="row in pagedLedgerHistory" :key="row.signal_date + '-' + row.session">
                   <td class="mono"><b>{{ row.signal_date }}</b></td>
                   <td>{{ row.session === 'evening' ? '晚盘 20:05' : '早盘 08:45' }}</td>
                   <td class="mono">{{ fmtBjt(row.sealed_at_bjt) }}</td>
@@ -1201,6 +1248,17 @@ function fmtBjt(iso: string | undefined): string {
                 </tr>
               </tbody>
             </table>
+          </div>
+          <div v-if="ledgerHistory.length > 0" class="pager" data-testid="ledger-pager">
+            <el-pagination
+              v-model:current-page="ledgerPage"
+              :page-size="ledgerPageSize"
+              :page-sizes="[5, 10, 20, 50]"
+              :total="ledgerHistory.length"
+              layout="total, sizes, prev, pager, next, jumper"
+              background
+              @size-change="changeLedgerPageSize"
+            />
           </div>
         </template>
 
@@ -1397,6 +1455,7 @@ function fmtBjt(iso: string | undefined): string {
 .m2-row2 b { color: var(--tv-text); }
 
 .scroll-x { overflow-x: auto; }
+.pager { display: flex; justify-content: flex-end; flex-wrap: wrap; margin-top: 14px; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { text-align: left; color: var(--tv-text-secondary); font-weight: 500; padding: 9px 10px; border-bottom: 1px solid var(--tv-border); background: var(--tv-bg-inset); white-space: nowrap; }
 td { padding: 10px; border-bottom: 1px solid var(--tv-border); vertical-align: middle; }

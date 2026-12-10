@@ -1,4 +1,6 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
+import ElementPlus from 'element-plus'
+import { nextTick, reactive } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AiRadarView from './AiRadarView.vue'
 
@@ -150,6 +152,20 @@ const SAMPLE_RADAR = {
   }
 }
 
+function mountRadar(attachTo?: HTMLElement) {
+  return mount(AiRadarView, { attachTo, global: { plugins: [ElementPlus] } })
+}
+
+async function selectPageSize(pager: Pick<DOMWrapper<Element>, 'get'>, size: number) {
+  await pager.get('.el-select__wrapper').trigger('click')
+  const listboxId = pager.get('[role="combobox"]').attributes('aria-controls')
+  const options = new DOMWrapper(document.body).get(`[id="${listboxId}"]`).findAll('[role="option"]')
+  expect(options.map(option => option.text())).toEqual(['5/page', '10/page', '20/page', '50/page'])
+  const option = options.find(item => item.text() === `${size}/page`)
+  if (!option) throw new Error(`Page size ${size} is unavailable`)
+  await option.trigger('click')
+}
+
 describe('AiRadarView', () => {
   beforeEach(() => {
     vi.stubGlobal('fetch', vi.fn(async () => ({
@@ -160,7 +176,7 @@ describe('AiRadarView', () => {
   })
 
   it('展示主辅策略规则和旧批次的 M3 状态，以及温度计与干货快讯流', async () => {
-    const w = mount(AiRadarView)
+    const w = mountRadar()
     await flushPromises()
     const t = w.text()
 
@@ -245,7 +261,7 @@ describe('AiRadarView', () => {
       })),
     }
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload }) as Response))
-    const w = mount(AiRadarView)
+    const w = mountRadar()
     await flushPromises()
     const m3 = w.get('#ai-radar-m3')
     expect(m3.get('h3').text()).toMatch(/M3\s+聪明钱策略/)
@@ -317,7 +333,7 @@ describe('AiRadarView', () => {
       }
     }
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload }) as Response))
-    const w = mount(AiRadarView)
+    const w = mountRadar()
     await flushPromises()
     const t = w.text()
     expect(t).toContain('平多反手做空 · 次日开盘')
@@ -336,7 +352,7 @@ describe('AiRadarView', () => {
 
   it('旧版四品种信号没有 JD 卡片或未采集的概率和协方差字段', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => SAMPLE_RADAR }) as Response))
-    const w = mount(AiRadarView)
+    const w = mountRadar()
     await flushPromises()
     expect(w.findAll('.sig-grid .sig-card')).toHaveLength(4)
     expect(w.find('[aria-label="滚动收缩相关性矩阵"]').exists()).toBe(false)
@@ -381,7 +397,7 @@ describe('AiRadarView', () => {
       },
     }
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload }) as Response))
-    const w = mount(AiRadarView)
+    const w = mountRadar()
     await flushPromises()
     expect(w.findAll('.sig-grid .sig-card')).toHaveLength(5)
     const matrix = w.get('[aria-label="滚动收缩相关性矩阵"]')
@@ -425,7 +441,7 @@ describe('AiRadarView', () => {
       },
     }
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload }) as Response))
-    const w = mount(AiRadarView)
+    const w = mountRadar()
     await flushPromises()
     const m1Box = w.get('[data-testid="m1-open-summary"]')
     expect(m1Box.text()).toContain('M1 在途 — 做空中')
@@ -442,9 +458,118 @@ describe('AiRadarView', () => {
     w.unmount()
   })
 
+  it('分页展示快讯，切换筛选或每页条数后回到第一页', async () => {
+    const hardFacts = Array.from({ length: 9 }, (_, i) => ({
+      ...SAMPLE_RADAR.latest_signal.labeled_items[2],
+      id: `fact-${i}`,
+      inst: i < 7 ? 'LH' : 'SA',
+      title: `供需干货 ${i + 1}`,
+    }))
+    const opinions = Array.from({ length: 3 }, (_, i) => ({
+      ...SAMPLE_RADAR.latest_signal.labeled_items[0],
+      id: `opinion-${i}`,
+      title: `宏观快讯 ${i + 1}`,
+    }))
+    const items = reactive([...hardFacts, ...opinions])
+    const payload = {
+      ...SAMPLE_RADAR,
+      latest_signal: { ...SAMPLE_RADAR.latest_signal, labeled_items: items },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload }) as Response))
+
+    const w = mountRadar(document.body)
+    try {
+      await flushPromises()
+      const pager = w.get('[data-testid="news-pager"]')
+      const allButton = w.get('[data-testid="btn-all-items"]')
+      const hardButton = w.get('[data-testid="btn-hard-only"]')
+      const titles = () => w.findAll('.news-card .news-title').map(card => card.text())
+      const allTitles = items.map(item => item.title)
+
+      expect(hardButton.text()).toContain('(9)')
+      expect(allButton.text()).toContain('(12)')
+      expect(pager.get('.el-pagination__total').text()).toContain('9')
+      expect(titles()).toEqual(allTitles.slice(0, 5))
+      await pager.get('.btn-next').trigger('click')
+      expect(titles()).toEqual(allTitles.slice(5, 9))
+
+      await allButton.trigger('click')
+      expect(pager.get('.el-pagination__total').text()).toContain('12')
+      expect(titles()).toEqual(allTitles.slice(0, 5))
+      await pager.get('.btn-next').trigger('click')
+      await hardButton.trigger('click')
+      expect(titles()).toEqual(allTitles.slice(0, 5))
+
+      await allButton.trigger('click')
+      await pager.get('.btn-next').trigger('click')
+      const hogButton = w.findAll('.filter-group .seg-btn').find(button => button.text() === '生猪 LH')!
+      await hogButton.trigger('click')
+      expect(titles()).toEqual(allTitles.slice(0, 5))
+      expect(pager.get('.el-pagination__total').text()).toContain('10')
+      expect(hardButton.text()).toContain('(9)')
+      expect(allButton.text()).toContain('(12)')
+
+      await w.get('.filter-group .seg-bar:nth-child(2) button').trigger('click')
+      await pager.get('.btn-next').trigger('click')
+      await selectPageSize(pager, 10)
+      expect(titles()).toEqual(allTitles.slice(0, 10))
+      await pager.get('.btn-next').trigger('click')
+      expect(titles()).toEqual(allTitles.slice(10))
+
+      items.splice(8)
+      await nextTick()
+      expect(titles()).toEqual(allTitles.slice(0, 8))
+      items.splice(0)
+      await nextTick()
+      expect(w.find('[data-testid="news-pager"]').exists()).toBe(false)
+    } finally {
+      w.unmount()
+    }
+  })
+
+  it('分页展示盘前锁定记录，调整条数回到第一页且数据缩减时保留有效页', async () => {
+    const history = reactive(Array.from({ length: 12 }, (_, i) => ({
+      ...SAMPLE_RADAR.ledger_history[0],
+      signal_date: `2026-12-${String(12 - i).padStart(2, '0')}`,
+    })))
+    const payload = { ...SAMPLE_RADAR, ledger_history: history, ledger_total_entries: 19 }
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload }) as Response))
+
+    const w = mountRadar(document.body)
+    try {
+      await flushPromises()
+      const pager = w.get('[data-testid="ledger-pager"]')
+      const dates = () => w.findAll('[data-testid="sealed-ledger"] tbody tr').map(row => row.get('td').text())
+      const allDates = history.map(entry => entry.signal_date)
+
+      expect(pager.get('.el-pagination__total').text()).toContain('12')
+      expect(dates()).toEqual(allDates.slice(0, 5))
+      await pager.get('.btn-next').trigger('click')
+      expect(dates()).toEqual(allDates.slice(5, 10))
+      await selectPageSize(pager, 10)
+      expect(dates()).toEqual(allDates.slice(0, 10))
+      await pager.get('.btn-next').trigger('click')
+      expect(dates()).toEqual(allDates.slice(10))
+
+      await selectPageSize(pager, 5)
+      await pager.get('.btn-next').trigger('click')
+      await pager.get('.btn-next').trigger('click')
+      expect(dates()).toEqual(allDates.slice(10))
+      history.splice(8)
+      await nextTick()
+      expect(dates()).toEqual(allDates.slice(5, 8))
+      history.splice(0)
+      await nextTick()
+      expect(w.find('[data-testid="ledger-pager"]').exists()).toBe(false)
+      expect(dates()).toEqual([])
+    } finally {
+      w.unmount()
+    }
+  })
+
   it('静态 JSON 读取失败时显示明确错误提示而非白屏', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 }) as Response))
-    const w = mount(AiRadarView)
+    const w = mountRadar()
     await flushPromises()
     expect(w.find('.err').exists()).toBe(true)
     expect(w.text()).toContain('HTTP 404')
