@@ -687,38 +687,33 @@ function openDetail(item: SpreadMonitorItem) {
         盯住每一组合约的价差，看它是不是走到了历史极值。触发与否是按下面的阈值现算的，
         换个阈值同一天的结论就跟着变。
       </p>
-      <p class="caveat">
-        <strong>贴到极值不等于会回归。</strong>
-        每组后面是它自己的历年成绩：从今天这个日历位置起，到该组合退出散户可交易区间为止，
-        历年有几年曾经回落、最有利时能走多少点、一路持到最后又是多少。
-        剩余时间越长「曾经回归」越容易达成，所以别只看那个百分比——
-        <strong>持到期为负</strong>就说明历年这段最终是朝反方向走的。
-        三步用法：只看带 <strong>✓ 合格</strong> 的行；<strong>⚡ 进场</strong> 亮的当晚
-        就是信号日（次日执行），带它的行排在最上面，<strong>方向就写在标上</strong>——
-        「做空价差」= 卖腿1买腿2，「做多价差」= 买腿1卖腿2。
-        <!-- 拐头分档写死在这段文案里(运营者 2026-08-24 要求写明):值必须与
-             deploy/collector/compute-spread-monitor.sql 的分档表和 monitor.rs 的
-             turn_retreat() 保持一致(DEC-070 定档、DEC-075 AP 退回默认),改那边要同步这里。 -->
-        <strong>「已拐头」怎么判</strong>：近 20 个交易日内当年轨曾进 3% 报警带，且已自极值
-        <strong>回撤超过区间宽度的一个比例</strong>——这个比例按品种分档（DEC-070 全量回测定的）：
-        焦煤 20%、鸡蛋 5%、燃油 5%、玻璃-纯碱跨品种 8%、其余（含生猪跨月）10%。⚡ 只在<strong>本轮首次</strong>穿线那天亮。
-        <strong>唯一例外是生猪跨月的橙色「⚡ 反弹进场」</strong>（DEC-121）：低位刚拐头就亮、
-        <strong>不过合格门</strong>，做多价差、移动止盈 1/3 出场、不拿到期——按 2026 磨底年的判断开的门，不是全样本验证。
-        生猪行上的「反弹窗口」（已卸掉多少 · 反弹参考区间 10~26% · 价差高/低位）是<strong>背景参考</strong>，
-        不是进场信号（DEC-128）。<strong>仓位按到止损的距离算</strong>:
-        可承受亏损 ÷ (到止损点数 × 点值) = 手数 —— 止损就摆在平台位那一行上。
-        浮亏到「历年常态浮亏」是常态,不是逻辑坏了。
-        (旧口径按「风险预留」那个历年最坏 MAE 算,与止损差出一两个数量级,已停用;
-        那个数收进「历年点数 ⓘ」,只当止损被跳空穿掉的最坏参考。)
-        <strong>剩余 ≤15 交易日进交割红线</strong>,⚡ 压制、持仓清掉;16~39 日是衰减区,降档。
-        「已拐头」还挂着但 ⚡ 已灭的，是进场日已过的存量状态；
-        带 <strong>⚠ 信号差</strong> 的是 20 日内反复拐头的组合——降档仓位或放过。
-        没有徽标的报警，当风景。
-      </p>
+      <!-- 顶部读盘说明(DEC-271 易读版重构):完整保留既有规则参数。
+           拐头分档值必须与 deploy/collector/compute-spread-monitor.sql 的分档表和
+           monitor.rs 的 turn_retreat() 保持一致(DEC-070 定档、DEC-075 AP 退回默认),改那边要同步这里。 -->
+      <div class="caveat guide-box">
+        <p class="guide-lead">
+          <strong>核心原则：贴到极值不等于会回归，没有 ⚡ 徽标的报警只当风景。</strong>
+          历年数据重点看<strong>「持到期」</strong>是否为正（为负说明历年最终朝反方向走）；剩余天数越长，「曾经回归」越容易虚高。
+        </p>
+        <ul class="guide-list">
+          <li>
+            <b>① 怎么看信号（三步用法）</b>：只看带 <strong>✓ 合格</strong> 的行 → 当晚亮起 <strong>⚡ 进场</strong> 才是信号日（次日执行，自动排在最上面）→ 方向直接看标：<code>做空价差</code> = 卖腿1买腿2（反套），<code>做多价差</code> = 买腿1卖腿2（正套）。「已拐头」但 ⚡ 已灭表示进场日已过；带 <strong>⚠ 信号差</strong> 表示 20 日内反复拐头，降档或放过。
+          </li>
+          <li>
+            <b>② 「已拐头」与生猪特例</b>：近 20 个交易日当年轨曾进 3% 极值带，且自极值回撤超过区间宽度的品种分档比例（焦煤 20%、鸡蛋 5%、燃油 5%、玻璃-纯碱跨品种 8%、其余含生猪跨月 10%），⚡ 仅在本轮<strong>首次</strong>穿线那天亮。唯一例外是生猪橙色 <strong>⚡ 反弹进场</strong>（DEC-121：低位刚拐头即亮、不过合格门、移动止盈 1/3 出场、不拿到期，属 2026 磨底年特开）；生猪「反弹窗口（参考区间 10~26%）」仅作背景参考，非进场信号（DEC-128）。
+          </li>
+          <li>
+            <b>③ 仓位与止损怎么算</b>：按平台位止损距离反推手数：<code>手数 = 可承受亏损 ÷ (到止损点数 × 点值)</code>。中途浮亏到「历年常态浮亏」属正常震荡，不是逻辑坏了（旧口径最坏 MAE 已收进「历年点数 ⓘ」，仅作跳空穿损的极端压力参考）。
+          </li>
+          <li>
+            <b>④ 交割时间红线</b>：剩余 <strong>≤15 交易日</strong>进交割红线（⚡ 压制、持仓必须清掉）；<strong>16~39 日</strong>属衰减区，应降档轻仓。
+          </li>
+        </ul>
+      </div>
 
       <details class="v04-research-box">
         <summary>
-          📊 <strong>V04–V05 零前视套利研究与风控总档案</strong>（2026-12-10 收官 · DEC-269/DEC-270 · 447/447 校验 · 点击展开/收起）
+          📊 <strong>V04–V05 零前视套利研究与风控总档案</strong>（2026-12-10 收官 · DEC-269/DEC-270/DEC-271 · 477/477 校验 · 点击展开/收起）
         </summary>
         <div class="v04-research-body">
           <p class="v04-lead">
@@ -768,7 +763,111 @@ function openDetail(item: SpreadMonitorItem) {
             </div>
           </div>
           <p class="v04-foot">
-            完整离线证据归档于网站仓 <code>docs/V04_ARB_RESEARCH_SUMMARY.md</code> 及策略仓 <code>env/V04-ARB-DEEP/</code>、<code>env/V05-DIR1..3,5/</code>、<code>env/V05-FIX-AND-V03-EXEC/</code>（全系列 447/447 OK · 零前视断言 0 违规）。
+            完整离线证据归档于网站仓 <code>docs/V04_ARB_RESEARCH_SUMMARY.md</code> 及策略仓 <code>env/V04-ARB-DEEP/</code>、<code>env/V05-DIR1..3,5/</code>、<code>env/V05-FIX-AND-V03-EXEC/</code>、<code>env/V05-NEG-RATIO-GAP4/</code>（全系列 477/477 OK · 零前视断言 0 违规）。
+          </p>
+        </div>
+      </details>
+
+      <details class="v04-research-box">
+        <summary>
+          📏 <strong>四品种 4 个月跨月负价差「实操安全区」速查表</strong>（生猪 / 鸡蛋 / 玻璃 / 焦煤 · V05-NEG-RATIO-GAP4 实证 · 点击展开/收起）
+        </summary>
+        <div class="v04-research-body">
+          <p class="v04-lead">
+            <strong>口径与核心结论</strong>：严格限定精确 4 个月跨度（如 <code>03-07 / 01-05 / 05-09 / 09-01</code>），比例 = <code>(远月 − 近月) ÷ 近月</code>，统计范围为 2019–2026 年 <code>W15</code> 可交易窗（477/477 校验）。
+            <strong>不能按“历史最大值的几折”一刀切</strong>：工业品（玻璃、焦煤）在 <b>15%+</b> 出现明显胜率拐点，而生鲜（生猪、鸡蛋）哪怕到 <b>25%+</b> 左侧抄底正套的安全系数依然偏低。
+          </p>
+
+          <div class="ratio-table-wrap">
+            <table class="ratio-table">
+              <thead>
+                <tr>
+                  <th>品种</th>
+                  <th>常见波动（P50~P75）</th>
+                  <th>反套别再追空区（峰值 P90）</th>
+                  <th>博正套“相对安全区”</th>
+                  <th>历史实测（触及后至 W15）</th>
+                  <th>必须预留的额外深跌缓冲</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><b>玻璃 FG</b></td>
+                  <td>7% ~ 12%</td>
+                  <td><b>15%</b>（历史最大 25.8%）</td>
+                  <td><b>15% ~ 18%+</b></td>
+                  <td>&ge;15% 共 6 对：<b>4 胜 2 负（66.7%）</b>，5/6 价差收窄，中位追加深跌 0.0 pp</td>
+                  <td>最坏再扩 <b>9.6 pp</b>（16%→25.8%）</td>
+                </tr>
+                <tr>
+                  <td><b>焦煤 JM</b></td>
+                  <td>9% ~ 14%</td>
+                  <td><b>16%</b>（历史最大 21.9%）</td>
+                  <td><b>16% ~ 18%+</b></td>
+                  <td>&ge;15% 共 7 对：<b>5 胜 2 负（71.4%）</b>，均赚 +1.32%，中位追加深跌 0.4 pp</td>
+                  <td>最坏再扩 <b>6.6 pp</b>（15%→21.9%）</td>
+                </tr>
+                <tr>
+                  <td><b>鸡蛋 JD</b></td>
+                  <td>10% ~ 20%</td>
+                  <td><b>27%</b>（剔 2020 最大 36.9%）</td>
+                  <td><b>非旺季 25%+；春季对中秋 30%+</b></td>
+                  <td>&ge;25% 剔 2020 后 7 对 <b>5 胜 2 负（71%）</b>；但 04-08 从 30.5% 仍扩至 34.4%</td>
+                  <td>常态再扩 <b>5 pp</b>，极端 <b>9~32 pp</b></td>
+                </tr>
+                <tr>
+                  <td><b>生猪 LH</b></td>
+                  <td>14% ~ 21%</td>
+                  <td><b>24% ~ 26%</b>（历史最大 36.7%）</td>
+                  <td><b>历史无高安全正套区</b>（至少等 30%+ 或右侧）</td>
+                  <td>&ge;20% <b>2 胜 7 负（22%）</b>；&ge;25% 已走完 <b>0 胜 2 负（0%）</b>，扩至 28.4%/36.7%</td>
+                  <td>常态再扩 <b>3~7 pp</b>，极端 <b>11~16 pp</b></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <p class="ratio-other-note">
+            其余 6 品种剔除 2020 极端胀库后的 4 个月跨度 W15 历史最大负价差比例对照：铁矿 <b>I 4.1%</b>、原油 <b>SC 5.1%</b>、甲醇 <b>MA 6.8%</b>、燃料油 <b>FU 8.6%</b>、纯碱 <b>SA 14.4%</b>、苹果 <b>AP 19.2%</b>（可滚仓能源品正常年份受仓储成本强约束）。
+          </p>
+
+          <div class="v04-grid">
+            <div class="v04-card ok">
+              <div class="v04-card-title">玻璃 FG · 12% 以下接飞刀，15%~18%+ 安全边际拉开</div>
+              <ul>
+                <li>历史上 5%、10% 档正套胜率仅 30%–33%；跨过 <b>15%</b> 后 6 对中 5 对收窄、4 对费后净赚，中位几乎不再下砸。</li>
+                <li><b>须防的坑</b>：这 6 对全部出现在 2024–2025 低价熊市，且 <code>FG2411/2503</code> 曾从 16.3% 砸至 25.8%，须留 8~10 pp 缓冲。</li>
+              </ul>
+            </div>
+            <div class="v04-card ok">
+              <div class="v04-card-title">焦煤 JM · 10% 五五开，16%~18%+ 胜率明显占优</div>
+              <ul>
+                <li>&ge;15% 的 7 对历史 <b>5 胜 2 负（71.4%）</b>（如 <code>JM2610/2702</code> 从 17.9% 收窄至 0.9%）。</li>
+                <li><b>须防的坑</b>：2025 下半年两对在 15.4%–15.7% 时仍一路扩至 20.5%–21.2%；且焦煤逐月注销仓单，17%–18%+ 更稳妥。</li>
+              </ul>
+            </div>
+            <div class="v04-card warn">
+              <div class="v04-card-title">鸡蛋 JD · 必须拆季节性，不能一个比例套全年</div>
+              <ul>
+                <li><code>04-08 / 03-07 / 05-09</code> 是最淡季对中秋最旺季，天然能贴 <b>25%–35%</b>（<code>JD1904/08</code> 从 30.5% 仍扩至 34.4%）。</li>
+                <li>非极端旺季（如 <code>06-10 / 07-11</code>）到 <b>25%+</b> 较稳；淡旺季组合须推高至 <b>30%–32%+</b> 且预留 5~9 pp 波动缓冲。</li>
+              </ul>
+            </div>
+            <div class="v04-card ban">
+              <div class="v04-card-title">生猪 LH · 24%~26% 适合反套止盈，不适合左侧抄底正套</div>
+              <ul>
+                <li>活体无法存栏跨月、无物理地板。&ge;20% 历史 2 胜 7 负，&ge;25% 已走完 <b>0 胜 2 负</b>（曾从 26% 砸到 28.4% / 36.7%）。</li>
+                <li><b>正确用法</b>：到 <b>24%–26%+</b> 提示手里反套油水已薄、应止盈不追空；左侧接正套在未到 <b>30%+</b> 且现货企稳前安全系数依然偏低。</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="ratio-bottom-line">
+            <strong>⚠ 两条保命底线</strong>：① 以上四品种<strong>全部不可滚仓</strong>、没有实物搬砖硬地板，高比例只代表“历史上 85%–90% 的年份止步于此”，不等于跌不穿；② 正确打法不是摸线就左侧重仓硬接，而是：<strong>进入高安全区 + 等价差/现货右侧止跌拐头 + 轻仓留足 6~10 个百分点额外浮亏缓冲 + 严守 W15 交割红线</strong>。
+          </div>
+
+          <p class="v04-foot">
+            数据来源：策略仓 <code>env/V05-NEG-RATIO-GAP4/</code>（SHA256SUMS 30/30 OK · 全系列 477/477 OK · 最大复算误差 1.14×10⁻¹³ · 零前视 0 违规）。
           </p>
         </div>
       </details>
@@ -1632,7 +1731,7 @@ function openDetail(item: SpreadMonitorItem) {
   color: var(--tv-text-secondary);
 }
 
-/* 页头的提醒段：贴到极值不等于会回归。 */
+/* 页头的提醒段：贴到极值不等于会回归（DEC-271 易读卡片重构）。 */
 .caveat {
   color: var(--tv-text-secondary);
   border-left: 3px solid var(--tv-warn);
@@ -1641,6 +1740,31 @@ function openDetail(item: SpreadMonitorItem) {
 }
 .caveat strong {
   color: var(--tv-text);
+}
+.guide-box {
+  padding: 10px 14px;
+  border-radius: 0 var(--tv-radius-md, 8px) var(--tv-radius-md, 8px) 0;
+  background: var(--tv-fill-muted, #f8fafc);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.guide-lead {
+  margin: 0 0 6px;
+}
+.guide-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+}
+.guide-list b {
+  color: var(--tv-text);
+}
+.guide-list code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(15, 23, 42, 0.06);
+  font-size: 11.5px;
 }
 
 .state-tags {
@@ -2011,6 +2135,49 @@ function openDetail(item: SpreadMonitorItem) {
   font-size: 11px;
   font-weight: 700;
   cursor: help;
+}
+/* DEC-271: 四品种 4 个月跨月负价差实操安全区速查表样式 */
+.ratio-table-wrap {
+  overflow-x: auto;
+  margin: 8px 0 8px;
+}
+.ratio-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.55;
+  background: var(--tv-surface, #fff);
+}
+.ratio-table th,
+.ratio-table td {
+  padding: 7px 9px;
+  border: 1px solid var(--tv-border, #e3e8ee);
+  text-align: left;
+  vertical-align: top;
+}
+.ratio-table th {
+  background: var(--tv-fill-muted, #f4f7fa);
+  color: var(--tv-text-primary);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ratio-table td {
+  color: var(--tv-text-secondary);
+}
+.ratio-other-note {
+  margin: 0 0 10px;
+  font-size: 11.5px;
+  color: var(--tv-text-muted);
+}
+.ratio-bottom-line {
+  margin-top: 10px;
+  padding: 8px 11px;
+  border-radius: 6px;
+  border: 1px solid rgba(208, 48, 80, 0.28);
+  background: rgba(208, 48, 80, 0.06);
+  color: var(--tv-text-primary);
+  font-size: 12px;
+  line-height: 1.6;
 }
 .basis.risk-s1 .v {
   color: var(--tv-warn, #d98e00);
