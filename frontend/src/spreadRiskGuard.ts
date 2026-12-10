@@ -1,9 +1,9 @@
 /**
- * 套利监控 V04 零前视研究风控护栏（DEC-269 · 2026-12-09）。
+ * 套利监控 V04–V05 零前视研究风控护栏（DEC-269 / DEC-270 · 2026-12-10）。
  *
- * 全部规则均源自 `V04-ARB-DEEP-R1` 零前视离线实证（SHA256SUMS 133/133 OK，最大复算误差
- * 2.931e-14，详见 docs/V04_ARB_RESEARCH_SUMMARY.md）。抽成纯函数独立模块以保证 100%
- * 单测覆盖，且**绝不改写**既有 ⚡ 进场触发与 ✓ 合格门逻辑，仅作只读风控与警示层。
+ * 全部规则均源自 `V04-ARB-DEEP-R1`（133/133 OK）与 V05 五方向及方案 3 终审收官实证
+ * （全项目 447/447 OK，详见 docs/V04_ARB_RESEARCH_SUMMARY.md）。抽成纯函数独立模块以保证
+ * 100% 单测覆盖，且**绝不改写**既有 ⚡ 进场触发与 ✓ 合格门逻辑，仅作只读风控与防呆警示层。
  */
 
 import type { SpreadMonitorItem } from './api'
@@ -70,47 +70,66 @@ export interface M3SpreadHint {
   cautionRejectPool: boolean
 }
 
+export interface SameCurveClusterWarning {
+  key: string
+  instrument: string
+  side: 'high' | 'low'
+  directionLabel: string
+  count: number
+  pairs: string[]
+  badge: string
+  detail: string
+}
+
 /**
  * 12 个套利监控池在 V04-ARB-DEEP-R1（2019–2026，5 bps，零前视点时重建）中的实证准入分级。
- * 全局多重检验下 0 个 PASS_READY（均须前瞻观察、不自动实盘）：
- * - WATCH_ONLY：零前视正期望观察池（优先盯盘）
- * - REJECT：零前视负期望淘汰池（醒目警示，避免踩坑）
+ * 全局多重检验下 0 个 PASS_READY（均须前瞻观察、不自动实盘）；
+ * V05-DIR5-PORTFOLIO 进一步验证：6 年事后挑出 5 观察池（+63.75%）较真实全池盲跑（+11.82%）
+ * 虚高 +51.93 个百分点，且固定删池 WF2 在 2021–2026 反亏 −10.62%——切勿据此重仓押注单池。
  */
+const V05_SELECTION_BIAS_NOTE =
+  ' ⚠ V05-DIR5 事后挑池警告：6 年事后选池较全 12 池盲跑（+11.82%）虚高 +51.93 个百分点，不挑池 PORT_A0 5 bps 年化仅约 2%，切勿据此单池重仓。'
+
 const POOL_META_TABLE: Record<string, Omit<PoolResearchMeta, 'pool'>> = {
   SC: {
     tier: 'WATCH_ONLY',
-    badge: '正期望观察池',
-    shortStat: '零前视 +130.3% · 夏普 0.57',
+    badge: '历史观察池（防事后偏差）',
+    shortStat: '零前视 +130.3% · 夏普 0.57（仅历史回顾）',
     detail:
-      'V04-ARB-DEEP-R1 零前视实测（5 bps）：原油跨月 83 笔结算累计 +130.26%、MDD −35.3%、夏普 0.566（WATCH_ONLY）。保税仓单长期有效，具备硬跨月滚仓托底。'
+      'V04-ARB-DEEP-R1 零前视实测（5 bps）：原油跨月 83 笔结算累计 +130.26%、MDD −35.3%、夏普 0.566（WATCH_ONLY）。保税仓单长期有效，具备硬跨月滚仓托底。' +
+      V05_SELECTION_BIAS_NOTE
   },
   'FG-SA': {
     tier: 'WATCH_ONLY',
-    badge: '正期望观察池',
-    shortStat: '零前视 +58.0% · 叠M3 +122.9%',
+    badge: '历史观察池（防事后偏差）',
+    shortStat: '零前视 +58.0% · 叠M3 +122.9%（仅历史回顾）',
     detail:
-      'V04-ARB-DEEP-R1 零前视实测（5 bps）：玻璃−纯碱跨品种 27 笔结算纯 A0 +58.03%，叠加公开席位 M3 达 +122.90%、夏普 0.481（WATCH_ONLY）。上下游工厂利润锚逻辑较硬。'
+      'V04-ARB-DEEP-R1 零前视实测（5 bps）：玻璃−纯碱跨品种 27 笔结算纯 A0 +58.03%，叠加公开席位 M3 达 +122.90%、夏普 0.481（WATCH_ONLY）。上下游工厂利润锚逻辑较硬。' +
+      V05_SELECTION_BIAS_NOTE
   },
   LH: {
     tier: 'WATCH_ONLY',
-    badge: '正期望观察池',
-    shortStat: '零前视 +66.1% · 叠M3 +80.5%',
+    badge: '历史观察池（防事后偏差）',
+    shortStat: '零前视 +66.1% · 叠M3 +80.5%（仅历史回顾）',
     detail:
-      'V04-ARB-DEEP-R1 零前视实测（5 bps）：生猪跨月 97 笔结算纯 A0 +66.06%，叠 M3 +80.54%、夏普 0.501（WATCH_ONLY）。盈利主要来自正价差反套，活体不可储须严避负价差正套。'
+      'V04-ARB-DEEP-R1 零前视实测（5 bps）：生猪跨月 97 笔结算纯 A0 +66.06%，叠 M3 +80.54%、夏普 0.501（WATCH_ONLY）。盈利主要来自正价差反套，活体不可储须严避负价差正套。' +
+      V05_SELECTION_BIAS_NOTE
   },
   I: {
     tier: 'WATCH_ONLY',
-    badge: '正期望观察池',
-    shortStat: '零前视 +42.3% · 夏普 0.36',
+    badge: '历史观察池（防事后偏差）',
+    shortStat: '零前视 +42.3% · 夏普 0.36（仅历史回顾）',
     detail:
-      'V04-ARB-DEEP-R1 零前视实测（5 bps）：铁矿石跨月 142 笔结算 +42.29%、MDD −35.6%、夏普 0.363（WATCH_ONLY）。大商所 3/9 月末注销，05-09 属同周期可滚仓。'
+      'V04-ARB-DEEP-R1 零前视实测（5 bps）：铁矿石跨月 142 笔结算 +42.29%、MDD −35.6%、夏普 0.363（WATCH_ONLY）。大商所 3/9 月末注销，05-09 属同周期可滚仓。' +
+      V05_SELECTION_BIAS_NOTE
   },
   JD: {
     tier: 'WATCH_ONLY',
-    badge: '观察池（靠M3微正）',
+    badge: '历史观察池（靠M3微正）',
     shortStat: '纯A0 −6.8% · 叠M3 +0.2%',
     detail:
-      'V04-ARB-DEEP-R1 零前视实测（5 bps）：鸡蛋跨月 179 笔纯 A0 −6.79%，叠 M3 翻正至 +0.24%（WATCH_ONLY）。鲜蛋不可跨月滚仓，须避开负价差正套并参考公开席位方向。'
+      'V04-ARB-DEEP-R1 零前视实测（5 bps）：鸡蛋跨月 179 笔纯 A0 −6.79%，叠 M3 翻正至 +0.24%（WATCH_ONLY）。鲜蛋不可跨月滚仓，须避开负价差正套并参考公开席位方向。' +
+      V05_SELECTION_BIAS_NOTE
   },
   JM: {
     tier: 'REJECT',
@@ -511,4 +530,71 @@ export function m3SpreadOverlay(
     dataDate,
     cautionRejectPool
   }
+}
+
+export type SameCurveItem = Pick<
+  SpreadMonitorItem,
+  'is_cross_variety' | 'instrument_1' | 'contract_1' | 'contract_2' | 'revert' | 'turn' | 'alert'
+>
+
+/**
+ * 同品种同向跨月“同曲线叠仓”检测（DEC-270 / V05-POSTMORTEM-BRAINSTORM）：
+ * 实证警示：2026-03-04 燃油 FU 当日 8 组共享同一期限结构曲线的跨月反套同时触发止损跳空，
+ * 单日击穿名义 6% 并发帽并导致 WF2 单日回撤 −12.94%（开盘跳空 −11.21%）。
+ * 当非历史模式下的当日 ⚡ 进场列表里，同一品种同一方向出现 >= 2 组单品种跨月信号时，
+ * 返回聚类告警，提醒按单品种合并计帽、切勿当作多笔独立风险同向叠仓。
+ */
+export function sameCurveClusterWarnings(
+  entryItems: readonly SameCurveItem[],
+  historyMode: boolean
+): SameCurveClusterWarning[] {
+  if (historyMode || entryItems.length < 2) return []
+  const buckets = new Map<
+    string,
+    { instrument: string; side: 'high' | 'low'; pairs: string[] }
+  >()
+  for (const item of entryItems) {
+    if (item.is_cross_variety) continue
+    const side = activeSideOf(item)
+    if (!side) continue
+    const key = `${item.instrument_1}:${side}`
+    const pair = `${item.contract_1}−${item.contract_2}`
+    const bucket = buckets.get(key)
+    if (bucket) {
+      if (!bucket.pairs.includes(pair)) bucket.pairs.push(pair)
+    } else {
+      buckets.set(key, { instrument: item.instrument_1, side, pairs: [pair] })
+    }
+  }
+
+  const warnings: SameCurveClusterWarning[] = []
+  for (const [key, b] of buckets.entries()) {
+    if (b.pairs.length < 2) continue
+    const directionLabel = b.side === 'high' ? '做空价差（反套）' : '做多价差（正套）'
+    warnings.push({
+      key,
+      instrument: b.instrument,
+      side: b.side,
+      directionLabel,
+      count: b.pairs.length,
+      pairs: b.pairs,
+      badge: `⚠ 同曲线叠仓 ×${b.pairs.length}`,
+      detail:
+        `DEC-270 同曲线风险警示：当日 ${b.instrument} ${directionLabel}同时触发 ${b.pairs.length} 组跨月信号（${b.pairs.join('、')}）。` +
+        '多组跨月共享同一期限结构曲线，绝非独立分散风险（实证 2026-03-04 燃油 8 组同向反套跳空单日击穿 6% 并发帽、跌 −12.94%）。' +
+        '请按单品种合并计入 1%/6% 风险预算，勿同向叠仓。'
+    })
+  }
+  return warnings.sort((a, b) => b.count - a.count || a.key.localeCompare(b.key))
+}
+
+export function sameCurveWarningForItem(
+  item: SameCurveItem,
+  warnings: readonly SameCurveClusterWarning[]
+): SameCurveClusterWarning | null {
+  if (item.is_cross_variety || !warnings.length) return null
+  const side = activeSideOf(item)
+  if (!side) return null
+  const key = `${item.instrument_1}:${side}`
+  return warnings.find((w) => w.key === key) ?? null
 }

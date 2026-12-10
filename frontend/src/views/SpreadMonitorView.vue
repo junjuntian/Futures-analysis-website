@@ -34,6 +34,8 @@ import {
   m3SpreadOverlay,
   negSpreadBuyRisk,
   poolResearchInfo,
+  sameCurveClusterWarnings,
+  sameCurveWarningForItem,
   warehouseReceiptInfo,
   type RadarSeatRow,
   type RadarSmartMoneySnapshot
@@ -253,6 +255,13 @@ const qualifiedCount = computed(
   () => fired.value.filter((item) => item.revert && isQualified(item.revert)).length
 )
 const entryCount = computed(() => fired.value.filter((item) => isEntry(item)).length)
+// DEC-270: 当日 ⚡ 进场行中的“同品种同向跨月”叠仓提醒（历史模式自动关闭，零干扰）
+const sameCurveWarnings = computed(() =>
+  sameCurveClusterWarnings(
+    fired.value.filter((item) => isEntry(item)),
+    historyMode.value
+  )
+)
 
 const CHOPPY_HINT =
   '近 20 个交易日内穿线 2 次及以上 —— 拐头反复。JM 09-01 实例:八天三次穿线,' +
@@ -709,23 +718,25 @@ function openDetail(item: SpreadMonitorItem) {
 
       <details class="v04-research-box">
         <summary>
-          📊 <strong>V04 零前视套利研究与风控总档案</strong>（2026-12-09 封存 · DEC-269 · 1,307 条点时信号实证 · 点击展开/收起）
+          📊 <strong>V04–V05 零前视套利研究与风控总档案</strong>（2026-12-10 收官 · DEC-269/DEC-270 · 447/447 校验 · 点击展开/收起）
         </summary>
         <div class="v04-research-body">
           <p class="v04-lead">
-            <strong>核心排雷结论</strong>：已修复历史导出 SQL 遗漏 <code>win_end &lt;= trade_date</code> 的前视偏差。在严格零前视 2019–2026（5 bps）点时实测下，
-            15 个套利池目前 <strong>0 个达到可无脑自动实盘的 PASS_READY</strong>，划分为 <strong>7 个正期望核心观察池</strong> 与 <strong>8 个历史负期望淘汰池</strong>，所有页面增强层均保持只读风控与前瞻观察。
+            <strong>核心排雷与收官结论</strong>：已修复历史导出 SQL 遗漏 <code>win_end &lt;= trade_date</code> 的前视偏差。在严格零前视 2019–2026（5 bps）实测下，
+            全系列套利 <strong>0 个达到可直接重仓实盘的 PASS_READY</strong>。<b>V05-DIR5 Walk-Forward 重大提醒</b>：
+            事后挑出 5 个历史赢家池（6 年 +63.75%）较真实全 12 池盲跑（+11.82%）<b>虚增 +51.93 个百分点</b>，固定剔除弱池（WF2）2021–2026 反亏 <b>−10.62%</b>；
+            不挑池纯套利底仓 <code>PORT_A0</code> 5 bps 年化仅约 <b>2%</b>（夏普 0.47，T+2 延迟修正稳健），所有页面增强层均保持只读风控与冷观察，切勿据此重仓押注单池。
           </p>
           <div class="v04-grid">
             <div class="v04-card ok">
-              <div class="v04-card-title">🟡 7 个正期望核心观察池（WATCH_ONLY）</div>
+              <div class="v04-card-title">🟡 7 个历史正期望观察池（WATCH_ONLY · 严防事后挑池偏差）</div>
               <ul>
-                <li><b>SC 原油跨月</b>：+130.3% · 夏普 0.57（保税仓单长期有效）</li>
-                <li><b>FG-SA 玻纯跨品种</b>：+58.0%，叠 M3 <b>+122.9%</b>（工厂利润锚）</li>
-                <li><b>LH 生猪跨月</b>：+66.1%，叠 M3 <b>+80.5%</b>（正价差反套主力）</li>
+                <li><b>SC 原油跨月</b>：+130.3% · 夏普 0.57（仅历史回顾，保税仓单长期有效）</li>
+                <li><b>FG-SA 玻纯跨品种</b>：+58.0%，叠 M3 <b>+122.9%</b>（仅历史回顾，工厂利润锚）</li>
+                <li><b>LH 生猪跨月</b>：+66.1%，叠 M3 <b>+80.5%</b>（仅历史回顾，须严避负价差正套）</li>
                 <li><b>I 铁矿石跨月</b>：+42.3% · 夏普 0.36（05-09 同周期可滚仓）</li>
                 <li><b>JD 鸡蛋跨月</b>：纯 A0 −6.8%，叠 M3 翻正 +0.2%（须避负价差正套）</li>
-                <li><b>跨品种研究观察（D3C）</b>：FU-SC 裂解 +17.9%（夏普 0.52）、I-JM 炉料 +7.5%</li>
+                <li><b>跨品种工业双池（D3C / V05）</b>：FU-SC 裂解 +17.9%、I-JM 炉料 +7.5%（6 年盲跑 +12.0%）</li>
               </ul>
             </div>
             <div class="v04-card warn">
@@ -738,25 +749,26 @@ function openDetail(item: SpreadMonitorItem) {
               </ul>
             </div>
             <div class="v04-card info">
-              <div class="v04-card-title">🛡️ 三条零前视硬风控护栏（已接入下方行内）</div>
+              <div class="v04-card-title">🛡️ 四条零前视硬风控护栏（已接入下方行内）</div>
               <ul>
                 <li><b>① 仓单与负价差正套红牌</b>：仅可滚仓工业品（SC、同周期 MA/I/FU）负价差正套为正（+3.1%）；跨注销月（FG/SA 胜率 5.9%）、逐月注销（JM）与生鲜（LH/JD）负价差正套全线失血，原六池剔除后从 −73.3% 提至 +2.6%（BH-FDR q=0.0038）。</li>
-                <li><b>② S1 缓冲止损 + 6% 并发帽</b>：单笔 ≤1% 风险、并发总风险 ≤6%，止损用 <code>极值 + 0.5×历年常态MAE</code>，原六池 1x 账户由 −34.7% / MDD −63.7% 改善至 <b>+11.6% / MDD −35.1%</b>（全库十二池 MDD −24.0%）。</li>
-                <li><b>③ 公开席位 M3 只读边界</b>：原六池顺向均值 +0.84% vs 逆向 −1.34%（双侧 p=0.0060），全库 12 池 p=0.0210；仅作方向印证与逆向警示，<b>严禁用于放大负期望池仓位</b>。</li>
+                <li><b>② S1 缓冲止损 + 同品种合帽 ≤6%</b>：单笔 ≤1% 风险、并发总风险 ≤6%，止损用 <code>极值 + 0.5×历年常态MAE</code>。<b>DEC-270 强警示</b>：同品种多组同向跨月共享同一曲线，绝非独立风险（2026-03-04 燃油 8 组同向反套跳空单日击穿 6% 帽暴跌 <b>−12.94%</b>），务必按单品种合并计帽。</li>
+                <li><b>③ 严格守死 15 日红线（W15）</b>：切勿延长持有至交割前 10 日（W10）；V05 方案 3 已证实 SC/FU 在交割前月退市与低流动性风险。</li>
+                <li><b>④ 公开席位 M3 只读边界</b>：原六池顺向均值 +0.84% vs 逆向 −1.34%（双侧 p=0.0060），全库 12 池 p=0.0210；仅作方向印证与逆向警示，<b>严禁用于放大负期望池仓位</b>。</li>
               </ul>
             </div>
             <div class="v04-card ban">
-              <div class="v04-card-title">⛔ 已证伪黑名单（勿重复试错）</div>
+              <div class="v04-card-title">⛔ V04–V05 永久证伪黑名单（勿重复试错）</div>
               <ul>
-                <li><b>F1 三禾基本面/基差直接过滤套利</b>：方向差 p=0.798/0.550（纯随机），接入反亏 −18%~−53%。</li>
-                <li><b>产业 AI 雷达 4B 语义顺向过滤套利</b>：顺向 3 笔全止损（−3.09%）。</li>
-                <li><b>用跨月套利替代 M1 单边持仓（D4）</b>：31 笔 M1 收益从 +55.5% 摔至 −3.9%，主升浪利润被对冲。</li>
-                <li><b>日间动态调权 C1</b>：持仓期反复调权产生高换手滑点，仅保留零日间换手的入场锁权口径。</li>
+                <li><b>V05-DIR1 周频 Carry / 去季节 / 跨月动量 / 滞后基差</b>：16 组全 REJECT，高换手（24–89x/年）吞噬微利。</li>
+                <li><b>V05-DIR2 无条件移仓正套（−13.3%）与单合约 Top-20 席位差</b>：仅不可滚仓负价差反套 R3（W35→W15）保留 WATCH_ONLY。</li>
+                <li><b>V05-DIR3/方案 3 · 贵金属跨月与 W10 硬底线正套（F3_W10 / PORT_E）</b>：清除 SC 春节到期僵尸单并加流动性护栏与 50 bp 强平惩罚后夏普跌至 0.03–0.08、置换 p=0.45，<b>永久淘汰</b>。</li>
+                <li><b>V04 旧套路</b>：三禾一阶库存直滤（p=0.798）、用跨月替代 V03 单边（+55.5%→−3.9%）、日间动态调权 C1 与事后挑池轮动。</li>
               </ul>
             </div>
           </div>
           <p class="v04-foot">
-            完整离线证据归档于网站仓 <code>docs/V04_ARB_RESEARCH_SUMMARY.md</code> 及策略仓 <code>env/V04-ARB-DEEP/</code>（SHA256SUMS 133/133 OK · 误差 2.93×10⁻¹⁴）。
+            完整离线证据归档于网站仓 <code>docs/V04_ARB_RESEARCH_SUMMARY.md</code> 及策略仓 <code>env/V04-ARB-DEEP/</code>、<code>env/V05-DIR1..3,5/</code>、<code>env/V05-FIX-AND-V03-EXEC/</code>（全系列 447/447 OK · 零前视断言 0 违规）。
           </p>
         </div>
       </details>
@@ -815,7 +827,7 @@ function openDetail(item: SpreadMonitorItem) {
         <el-checkbox v-model="onlyNew" border :disabled="historyMode">仅新触发</el-checkbox>
         <el-checkbox v-model="onlyEntry" border :disabled="historyMode">仅进场日</el-checkbox>
         <el-tooltip
-          content="DEC-269(V04-ARB-DEEP-R1 零前视普查)：一键只看 5 个站内正期望核心观察池（SC 原油 / FG-SA 玻纯跨品种 / LH 生猪 / I 铁矿 / JD 鸡蛋），屏蔽 7 个历史负期望淘汰池（JM/FU/MA/SA跨月/FG跨月/IH/AP）。"
+          content="DEC-269/DEC-270：一键只看 5 个历史正期望观察池（SC / FG-SA / LH / I / JD），屏蔽 7 个历史负期望淘汰池。⚠ V05-DIR5 提示：事后挑池 6 年较全 12 池盲跑（+11.8%）虚高 +51.9 个百分点，此筛选仅供历史分组对照，切勿据此单池重仓。"
           placement="top"
         >
           <el-checkbox v-model="onlyWatchPools" border>仅正期望池</el-checkbox>
@@ -843,6 +855,16 @@ function openDetail(item: SpreadMonitorItem) {
         <div class="cell"><span class="k">⚡ 历史进场信号</span><span class="v entry">{{ fired.length }}</span></div>
         <div class="cell"><span class="k">覆盖信号日</span><span class="v">{{ historyDays }}</span></div>
         <div class="cell" v-if="asOf"><span class="k">最新快照</span><span class="v date">{{ asOf }}</span></div>
+      </div>
+
+      <div v-if="sameCurveWarnings.length" class="same-curve-banner">
+        <strong>⚠ 同曲线叠仓提醒（DEC-270）</strong>：
+        <span v-for="(w, idx) in sameCurveWarnings" :key="w.key">
+          <template v-if="idx > 0">；</template>
+          <b>{{ label(w.instrument) }}（{{ w.instrument }}）{{ w.directionLabel }}</b>当日同时触发
+          <b>{{ w.count }}</b> 组跨月信号（{{ w.pairs.join('、') }}）
+        </span>
+        ——多组跨月共享同一期限结构曲线（实证 2026-03-04 燃油 8 组同向反套跳空单日击穿 6% 帽跌 −12.94%），请按单品种合并计帽、勿同向叠仓。
       </div>
     </el-card>
 
@@ -976,6 +998,15 @@ function openDetail(item: SpreadMonitorItem) {
               >
                 <span class="badge-negbuy">{{ negSpreadBuyRisk(item).label }}</span>
               </el-tooltip>
+              <el-tooltip
+                v-if="isEntry(item) && sameCurveWarningForItem(item, sameCurveWarnings)"
+                :content="sameCurveWarningForItem(item, sameCurveWarnings)!.detail"
+                placement="top"
+              >
+                <span class="badge-cluster">
+                  {{ sameCurveWarningForItem(item, sameCurveWarnings)!.badge }}
+                </span>
+              </el-tooltip>
             </div>
 
             <el-tooltip v-if="item.revert" :content="REVERT_HINT" placement="top">
@@ -1088,14 +1119,14 @@ function openDetail(item: SpreadMonitorItem) {
 
             <el-tooltip
               v-if="bufferedStopS1(item)"
-              content="DEC-269 · S1 缓冲止损参考（极值外扩 0.5×历年常态MAE）。V04-ARB-DEEP-R1 零前视 1x 账户实测：配合单笔风险 ≤1%、并发总风险 ≤6% 定手数，原六池由 −34.65%/MDD −63.69% 改善至 +11.56%/MDD −35.05%，全库十二池 MDD 压至 −23.96%。只读参考，不改写原有平台位止损。"
+              content="DEC-269/DEC-270 · S1 缓冲止损参考（极值外扩 0.5×历年常态MAE）。单笔风险 ≤1%、并发总风险 ≤6%；⚠ 同品种多组同向跨月共享同一期限结构曲线（2026-03-04 燃油 8 组同向跳空曾单日跌 −12.94% 击穿名义 6% 帽），请按单品种合并计帽、勿同向叠仓。只读参考，不改写原有平台位止损。"
               placement="top"
             >
               <div class="basis risk-s1">
                 <span class="k">S1 缓冲止损参考</span>
                 <span class="v">{{ fmtS1Level(bufferedStopS1(item)!.s1Level) }}</span>
                 <span class="pctile">距现价 {{ Math.round(bufferedStopS1(item)!.distancePts) }} 点</span>
-                <span class="pctile flow-tip">单笔≤1% · 并发帽≤6%</span>
+                <span class="pctile flow-tip">单笔≤1% · 同品种合帽≤6%</span>
               </div>
             </el-tooltip>
 
@@ -1954,6 +1985,29 @@ function openDetail(item: SpreadMonitorItem) {
   border: 1px solid #d03050;
   background: rgba(208, 48, 80, 0.1);
   color: #b42318;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: help;
+}
+.same-curve-banner {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(217, 142, 0, 0.45);
+  background: rgba(217, 142, 0, 0.09);
+  color: var(--tv-text-primary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.badge-cluster {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--tv-radius-sm, 4px);
+  border: 1px solid rgba(217, 142, 0, 0.6);
+  background: rgba(217, 142, 0, 0.14);
+  color: #9a5b00;
   font-size: 11px;
   font-weight: 700;
   cursor: help;

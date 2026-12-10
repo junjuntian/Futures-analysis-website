@@ -8,6 +8,8 @@ import {
   negSpreadBuyRisk,
   parseContractYearMonth,
   poolResearchInfo,
+  sameCurveClusterWarnings,
+  sameCurveWarningForItem,
   warehouseReceiptInfo,
   type RadarSmartMoneySnapshot
 } from './spreadRiskGuard'
@@ -247,5 +249,97 @@ describe('spreadRiskGuard (DEC-269 / V04-ARB-DEEP-R1)', () => {
 
     // 缺少 JSON -> 优雅降级返回 null
     expect(m3SpreadOverlay(lhShort, null, false)).toBeNull()
+  })
+
+  it('includes V05 post-hoc selection bias caution on WATCH_ONLY pool details (DEC-270)', () => {
+    for (const pool of ['SC', 'LH', 'I', 'JD']) {
+      const meta = poolResearchInfo(
+        makeItem({ instrument_1: pool, instrument_2: pool, is_cross_variety: false })
+      )
+      expect(meta.detail).toContain('V05-DIR5')
+      expect(meta.detail).toContain('51.93')
+    }
+    const fgsaMeta = poolResearchInfo(
+      makeItem({ instrument_1: 'FG', instrument_2: 'SA', is_cross_variety: true })
+    )
+    expect(fgsaMeta.detail).toContain('V05-DIR5')
+  })
+
+  it('detects same-variety same-direction calendar spread clustering without false positives (DEC-270)', () => {
+    const fu1 = makeItem({
+      instrument_1: 'FU',
+      instrument_2: 'FU',
+      contract_1: 'FU2604',
+      contract_2: 'FU2605',
+      alert: 'high',
+      turn: 'high',
+      revert: { ...makeItem().revert!, side: 'high' }
+    })
+    const fu2 = makeItem({
+      instrument_1: 'FU',
+      instrument_2: 'FU',
+      contract_1: 'FU2605',
+      contract_2: 'FU2609',
+      alert: 'high',
+      turn: 'high',
+      revert: { ...makeItem().revert!, side: 'high' }
+    })
+    const fuLong = makeItem({
+      instrument_1: 'FU',
+      instrument_2: 'FU',
+      contract_1: 'FU2606',
+      contract_2: 'FU2607',
+      alert: 'low',
+      turn: 'low',
+      revert: { ...makeItem().revert!, side: 'low' }
+    })
+    const sc1 = makeItem({
+      instrument_1: 'SC',
+      instrument_2: 'SC',
+      contract_1: 'SC2605',
+      contract_2: 'SC2606',
+      alert: 'high',
+      turn: 'high',
+      revert: { ...makeItem().revert!, side: 'high' }
+    })
+    const cross1 = makeItem({
+      instrument_1: 'FG',
+      instrument_2: 'SA',
+      contract_1: 'FG2609',
+      contract_2: 'SA2609',
+      is_cross_variety: true,
+      alert: 'high',
+      turn: 'high',
+      revert: { ...makeItem().revert!, side: 'high' }
+    })
+    const cross2 = makeItem({
+      instrument_1: 'FG',
+      instrument_2: 'SA',
+      contract_1: 'FG2701',
+      contract_2: 'SA2701',
+      is_cross_variety: true,
+      alert: 'high',
+      turn: 'high',
+      revert: { ...makeItem().revert!, side: 'high' }
+    })
+
+    // 历史模式横跨多年，严禁误报为同日同曲线叠仓
+    expect(sameCurveClusterWarnings([fu1, fu2], true)).toEqual([])
+
+    // 当日：FU 反套 2 组命中；FU 正套 1 组、SC 反套 1 组、跨品种 FG-SA 均不误报
+    const warnings = sameCurveClusterWarnings([fu1, fu2, fuLong, sc1, cross1, cross2], false)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0].instrument).toBe('FU')
+    expect(warnings[0].side).toBe('high')
+    expect(warnings[0].count).toBe(2)
+    expect(warnings[0].pairs).toEqual(['FU2604−FU2605', 'FU2605−FU2609'])
+    expect(warnings[0].badge).toBe('⚠ 同曲线叠仓 ×2')
+    expect(warnings[0].detail).toContain('2026-03-04')
+
+    expect(sameCurveWarningForItem(fu1, warnings)?.count).toBe(2)
+    expect(sameCurveWarningForItem(fu2, warnings)?.count).toBe(2)
+    expect(sameCurveWarningForItem(fuLong, warnings)).toBeNull()
+    expect(sameCurveWarningForItem(sc1, warnings)).toBeNull()
+    expect(sameCurveWarningForItem(cross1, warnings)).toBeNull()
   })
 })
