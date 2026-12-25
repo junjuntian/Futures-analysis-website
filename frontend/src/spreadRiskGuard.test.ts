@@ -209,6 +209,10 @@ describe('spreadRiskGuard (DEC-269 / V04-ARB-DEEP-R1)', () => {
     // 历史模式严禁贴今天席位
     expect(m3SpreadOverlay(makeItem(), radar, true)).toBeNull()
 
+    // 非历史模式但卡片日期与 M3 榜单日期相差超过 3 天（如 2026-09-15 vs 2026-12-09）同样严禁时间穿越
+    expect(m3SpreadOverlay(makeItem({ trade_date: '2026-09-15' }), radar, false)).toBeNull()
+    expect(m3SpreadOverlay(makeItem({ trade_date: '2026-12-12' }), radar, false)).not.toBeNull()
+
     // FG-SA: 多玻空碱(+1 - (-1) = +2 -> 做多价差方向) + low(做多价差) -> 共振
     const fgsaLong = makeItem({
       instrument_1: 'FG',

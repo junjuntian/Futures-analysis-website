@@ -9787,3 +9787,17 @@ M3 是既有 `V03-M1-SeatTiered-Shadow` 的页面名称。它沿用 M1 的合约
 4. **AI 雷达同步与待平仓单补全（`ops/sync_v03_ai_radar.py`）**：补全仅存在于 `scorer.pending_positions` 中的 `EXIT_SIGNALED_WAIT_NEXT_OPEN` 待平仓单；本地与远端临时文件改为带 PID 后缀消除早盘并发写冲突；剔除与 `trades` 重复的 `trades_sample` 并改为紧凑 JSON；同时关闭本机 `FuturesWebsite_SyncV03_Morning` / `FuturesAI_V03_Morning` 的 `StartWhenAvailable` 避免开机并发竞态与迟到补跑。
 5. **AI 雷达在途持仓表行高 UI 修复（`frontend/src/views/AiRadarView.vue`）**：将 `bayes_probability` 长文本从窄窄的「品种」列拆出为独立的「动态胜率（先验→入场→当前）」列，并为在途/已平仓/锁定记录表短单元格统一加 `white-space: nowrap`，彻底消除行高被撑爆与列挤压。
 6. **引擎日志降噪（`engine/hog_money.py`）**：CSV 读取显式指定 `dtype={"contract": str}` 与 `low_memory=False`，消除每日 `DtypeWarning`。
+
+## DEC-274 套利监控独立前瞻纸面记账闭环与 3 处前端串日/排版 Bug 修复
+
+2026-12-25 运营者复盘套利监控后拍板 4 项口径落地：
+1. **双账本独立前瞻纸面记账（`spread_paper_trades`）**：
+   - 新增迁移 `rust/migrations/202612250001_spread_paper_ledger.sql`（FORCE RLS + `futures_runtime` 只读授权）与零依赖状态机 `deploy/collector/update-spread-paper-ledger.py` + `load-spread-paper-ledger.sql`，接入 `run-collector.sh` 每日在 `compute-spread-monitor.sql` 后自动推进；
+   - **`S_GUARDED` 护栏精选**：仅使用现有 5 个正期望观察池（`SC / FG-SA / LH / I / JD`，不扩新品种），硬拦截不可滚仓负价差正套，同品种同向当日只选距交割最远 1 组代表合约，执行单笔 `1%` / 并发 `6%` 等风险帽（超帽记 `SKIPPED_RISK_CAP`）；
+   - **`S_RAW_ALL` 全池对照**：全 12 池无护栏对照组，平行对比护栏真实前瞻增量；
+   - 统一成交/出场口径：`T+1` 日双腿结算价成交（扣 5 bps = `0.0005` 摩擦）、`S1` 缓冲止损（极值外扩 `0.5 × 历年常态 MAE`，止损距离地板 `1.5%`）、回归当年区间 `50%` 中线止盈、距先到期腿交割红线 `<=15` 工作日强制平仓。
+2. **后端与前端展示**：新增只读接口 `GET /api/v1/spread-analytics/monitor/paper-ledger`（含 `S_GUARDED / S_RAW_ALL` 汇总指标、在途与挂单持仓、已平仓与跳过明细）；套利监控页继续默认展示全量池子（不默认勾选「仅正期望池」）。
+3. **修复截图暴露的 3 处前端 Bug**：
+   - `SpreadMonitorView.vue` `load()` 增加单调递增 `loadSeq`，杜绝切换「历史信号」时慢请求乱序覆写当前视图导致 `2026-09-15` 历史行混入当日；
+   - `spreadRiskGuard.ts` `m3SpreadOverlay()` 增加 `|item.trade_date - dataDate| > 3` 天严格日期校验，杜绝把最新 M3 榜单贴到几个月前的历史卡片上；
+   - `.ident .meta` 增加 `flex-wrap: wrap`、`.ident .asof` 增加 `white-space: nowrap`，消除日期被标签挤成两行。

@@ -867,3 +867,65 @@ export function getSpreadMonitor(
   const query = params.toString()
   return getJson(`/api/v1/spread-analytics/monitor${query ? `?${query}` : ''}`)
 }
+
+export interface SpreadPaperTradeItem {
+  id: number
+  book: 'S_GUARDED' | 'S_RAW_ALL' | string
+  signal_date: string
+  pool: string
+  instrument_1: string
+  contract_1: string
+  instrument_2: string
+  contract_2: string
+  is_cross_variety: boolean
+  direction: 'LONG_SPREAD' | 'SHORT_SPREAD' | string
+  status: 'PENDING_ENTRY' | 'OPEN' | 'PENDING_EXIT' | 'CLOSED' | 'SKIPPED_RISK_CAP' | string
+  risk_budget_pct: string
+  position_weight: string | null
+  signal_spread: string
+  s1_stop_level: string | null
+  target_mid_level: string | null
+  stop_distance_pts: string | null
+  entry_date: string | null
+  entry_spread: string | null
+  entry_leg_ref_price: string | null
+  latest_date: string | null
+  latest_spread: string | null
+  latest_days_left: number | null
+  held_days: number
+  exit_trigger_date: string | null
+  exit_reason: string | null
+  exit_date: string | null
+  exit_spread: string | null
+  pnl_points: string | null
+  gross_return: string | null
+  net_return_5bps: string | null
+  weighted_net_return: string | null
+  note: string | null
+}
+
+export interface SpreadPaperBookSummary {
+  book: 'S_GUARDED' | 'S_RAW_ALL' | string
+  pending_entry_count: number
+  open_count: number
+  pending_exit_count: number
+  closed_count: number
+  skipped_risk_cap_count: number
+  win_rate: string | null
+  cum_net_return_5bps: string
+  cum_weighted_return: string
+  max_drawdown: string
+  active_risk_pct: string
+  risk_cap_pct: string | null
+}
+
+export interface SpreadPaperLedgerResponse {
+  start_date: string
+  as_of: string | null
+  summaries: SpreadPaperBookSummary[]
+  items: SpreadPaperTradeItem[]
+}
+
+export function getSpreadPaperLedger(): Promise<ApiEnvelope<SpreadPaperLedgerResponse>> {
+  return getJson('/api/v1/spread-analytics/monitor/paper-ledger')
+}

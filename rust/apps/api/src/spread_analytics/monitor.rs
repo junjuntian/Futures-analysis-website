@@ -979,6 +979,246 @@ pub async fn query_spread_monitor(
     .into_response())
 }
 
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SpreadPaperTradeItem {
+    pub id: i64,
+    pub book: String,
+    pub signal_date: String,
+    pub pool: String,
+    pub instrument_1: String,
+    pub contract_1: String,
+    pub instrument_2: String,
+    pub contract_2: String,
+    pub is_cross_variety: bool,
+    pub direction: String,
+    pub status: String,
+    pub risk_budget_pct: String,
+    pub position_weight: Option<String>,
+    pub signal_spread: String,
+    pub s1_stop_level: Option<String>,
+    pub target_mid_level: Option<String>,
+    pub stop_distance_pts: Option<String>,
+    pub entry_date: Option<String>,
+    pub entry_spread: Option<String>,
+    pub entry_leg_ref_price: Option<String>,
+    pub latest_date: Option<String>,
+    pub latest_spread: Option<String>,
+    pub latest_days_left: Option<i32>,
+    pub held_days: i32,
+    pub exit_trigger_date: Option<String>,
+    pub exit_reason: Option<String>,
+    pub exit_date: Option<String>,
+    pub exit_spread: Option<String>,
+    pub pnl_points: Option<String>,
+    pub gross_return: Option<String>,
+    pub net_return_5bps: Option<String>,
+    pub weighted_net_return: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SpreadPaperBookSummary {
+    pub book: String,
+    pub pending_entry_count: i64,
+    pub open_count: i64,
+    pub pending_exit_count: i64,
+    pub closed_count: i64,
+    pub skipped_risk_cap_count: i64,
+    pub win_rate: Option<String>,
+    pub cum_net_return_5bps: String,
+    pub cum_weighted_return: String,
+    pub max_drawdown: String,
+    pub active_risk_pct: String,
+    pub risk_cap_pct: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SpreadPaperLedgerResponse {
+    pub start_date: String,
+    pub as_of: Option<String>,
+    pub summaries: Vec<SpreadPaperBookSummary>,
+    pub items: Vec<SpreadPaperTradeItem>,
+}
+
+fn summarize_paper_book(book: &str, trades: &[SpreadPaperTradeItem]) -> SpreadPaperBookSummary {
+    let mut pending_entry = 0i64;
+    let mut open = 0i64;
+    let mut pending_exit = 0i64;
+    let mut skipped = 0i64;
+    let mut active_risk = 0.0f64;
+    let mut closed: Vec<&SpreadPaperTradeItem> = Vec::new();
+
+    for tr in trades {
+        if tr.book != book {
+            continue;
+        }
+        match tr.status.as_str() {
+            "PENDING_ENTRY" => {
+                pending_entry += 1;
+                active_risk += tr.risk_budget_pct.parse::<f64>().unwrap_or(0.0);
+            }
+            "OPEN" => {
+                open += 1;
+                active_risk += tr.risk_budget_pct.parse::<f64>().unwrap_or(0.0);
+            }
+            "PENDING_EXIT" => {
+                pending_exit += 1;
+                active_risk += tr.risk_budget_pct.parse::<f64>().unwrap_or(0.0);
+            }
+            "SKIPPED_RISK_CAP" => skipped += 1,
+            "CLOSED" => closed.push(tr),
+            _ => {}
+        }
+    }
+
+    closed.sort_by(|a, b| {
+        a.exit_date
+            .as_deref()
+            .unwrap_or("")
+            .cmp(b.exit_date.as_deref().unwrap_or(""))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let mut wins = 0i64;
+    let mut cum_net = 0.0f64;
+    let mut cum_weighted = 0.0f64;
+    let mut peak = 0.0f64;
+    let mut max_dd = 0.0f64;
+    for tr in &closed {
+        let net = tr
+            .net_return_5bps
+            .as_deref()
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let wnet = tr
+            .weighted_net_return
+            .as_deref()
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        if net > 0.0 {
+            wins += 1;
+        }
+        cum_net += net;
+        cum_weighted += wnet;
+        if cum_weighted > peak {
+            peak = cum_weighted;
+        }
+        let dd = cum_weighted - peak;
+        if dd < max_dd {
+            max_dd = dd;
+        }
+    }
+
+    let closed_count = closed.len() as i64;
+    let win_rate = if closed_count > 0 {
+        Some(format!("{:.4}", wins as f64 / closed_count as f64))
+    } else {
+        None
+    };
+
+    SpreadPaperBookSummary {
+        book: book.to_string(),
+        pending_entry_count: pending_entry,
+        open_count: open,
+        pending_exit_count: pending_exit,
+        closed_count,
+        skipped_risk_cap_count: skipped,
+        win_rate,
+        cum_net_return_5bps: format!("{cum_net:.6}"),
+        cum_weighted_return: format!("{cum_weighted:.6}"),
+        max_drawdown: format!("{max_dd:.6}"),
+        active_risk_pct: format!("{active_risk:.4}"),
+        risk_cap_pct: (book == "S_GUARDED").then(|| "0.0600".to_string()),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/spread-analytics/monitor/paper-ledger",
+    security(("session_cookie" = [])),
+    responses(
+        (status = 200, description = "Spread monitor forward paper ledger", body = SpreadPaperLedgerResponse),
+        (status = 401, body = SpreadErrorBody),
+        (status = 403, body = SpreadErrorBody)
+    )
+)]
+pub async fn query_spread_paper_ledger(
+    State(state): State<Arc<SpreadAnalyticsState>>,
+    headers: HeaderMap,
+) -> Result<Response, SpreadApiError> {
+    let request_id = Uuid::now_v7();
+    let context = read_context(&state, &headers, request_id).await?;
+    let rows = database::spread_analytics::load_spread_paper_trades(
+        &state.auth.pool,
+        context.workspace_id(),
+    )
+    .await
+    .map_err(|_| SpreadApiError::Internal(request_id))?;
+
+    let items: Vec<SpreadPaperTradeItem> = rows
+        .into_iter()
+        .map(|row| SpreadPaperTradeItem {
+            id: row.id,
+            book: row.book,
+            signal_date: row.signal_date.to_string(),
+            pool: row.pool,
+            instrument_1: row.instrument_1,
+            contract_1: row.contract_1,
+            instrument_2: row.instrument_2,
+            contract_2: row.contract_2,
+            is_cross_variety: row.is_cross_variety,
+            direction: row.direction,
+            status: row.status,
+            risk_budget_pct: row.risk_budget_pct,
+            position_weight: row.position_weight,
+            signal_spread: row.signal_spread,
+            s1_stop_level: row.s1_stop_level,
+            target_mid_level: row.target_mid_level,
+            stop_distance_pts: row.stop_distance_pts,
+            entry_date: row.entry_date.map(|d| d.to_string()),
+            entry_spread: row.entry_spread,
+            entry_leg_ref_price: row.entry_leg_ref_price,
+            latest_date: row.latest_date.map(|d| d.to_string()),
+            latest_spread: row.latest_spread,
+            latest_days_left: row.latest_days_left,
+            held_days: row.held_days,
+            exit_trigger_date: row.exit_trigger_date.map(|d| d.to_string()),
+            exit_reason: row.exit_reason,
+            exit_date: row.exit_date.map(|d| d.to_string()),
+            exit_spread: row.exit_spread,
+            pnl_points: row.pnl_points,
+            gross_return: row.gross_return,
+            net_return_5bps: row.net_return_5bps,
+            weighted_net_return: row.weighted_net_return,
+            note: row.note,
+        })
+        .collect();
+
+    let as_of = items
+        .iter()
+        .filter_map(|i| {
+            i.latest_date
+                .clone()
+                .or_else(|| Some(i.signal_date.clone()))
+        })
+        .max();
+    let summaries = vec![
+        summarize_paper_book("S_GUARDED", &items),
+        summarize_paper_book("S_RAW_ALL", &items),
+    ];
+
+    Ok(Json(ApiResponse::new(
+        SpreadPaperLedgerResponse {
+            start_date: "2026-12-01".to_string(),
+            as_of,
+            summaries,
+            items,
+        },
+        request_id,
+    ))
+    .into_response())
+}
+
 #[cfg(test)]
 mod monitor_tests {
     use super::*;
@@ -1454,5 +1694,66 @@ mod monitor_tests {
         .expect("有样本");
         assert_eq!(s.rate, "1.0000");
         assert_eq!(s.drift_points.as_deref(), Some("-166"));
+    }
+
+    #[test]
+    fn summarize_paper_book_computes_metrics_and_risk_cap() {
+        let base = |id: i64, status: &str, net: &str, wnet: &str, exit_d: Option<&str>| {
+            SpreadPaperTradeItem {
+                id,
+                book: "S_GUARDED".into(),
+                signal_date: "2026-12-01".into(),
+                pool: "SC".into(),
+                instrument_1: "SC".into(),
+                contract_1: "SC2703".into(),
+                instrument_2: "SC".into(),
+                contract_2: "SC2704".into(),
+                is_cross_variety: false,
+                direction: "LONG_SPREAD".into(),
+                status: status.into(),
+                risk_budget_pct: if status == "SKIPPED_RISK_CAP" {
+                    "0".into()
+                } else {
+                    "0.01".into()
+                },
+                position_weight: Some("0.5".into()),
+                signal_spread: "-10".into(),
+                s1_stop_level: Some("-20".into()),
+                target_mid_level: Some("0".into()),
+                stop_distance_pts: Some("10".into()),
+                entry_date: Some("2026-12-02".into()),
+                entry_spread: Some("-10".into()),
+                entry_leg_ref_price: Some("500".into()),
+                latest_date: Some("2026-12-05".into()),
+                latest_spread: Some("0".into()),
+                latest_days_left: Some(30),
+                held_days: 3,
+                exit_trigger_date: None,
+                exit_reason: None,
+                exit_date: exit_d.map(str::to_string),
+                exit_spread: None,
+                pnl_points: None,
+                gross_return: None,
+                net_return_5bps: Some(net.into()),
+                weighted_net_return: Some(wnet.into()),
+                note: None,
+            }
+        };
+        let trades = vec![
+            base(1, "CLOSED", "0.04", "0.02", Some("2026-12-04")),
+            base(2, "CLOSED", "-0.02", "-0.01", Some("2026-12-08")),
+            base(3, "OPEN", "0.00", "0.00", None),
+            base(4, "SKIPPED_RISK_CAP", "0.00", "0.00", None),
+        ];
+        let s = summarize_paper_book("S_GUARDED", &trades);
+        assert_eq!(s.closed_count, 2);
+        assert_eq!(s.open_count, 1);
+        assert_eq!(s.skipped_risk_cap_count, 1);
+        assert_eq!(s.win_rate.as_deref(), Some("0.5000"));
+        assert_eq!(s.cum_net_return_5bps, "0.020000");
+        assert_eq!(s.cum_weighted_return, "0.010000");
+        assert_eq!(s.max_drawdown, "-0.010000");
+        assert_eq!(s.active_risk_pct, "0.0100");
+        assert_eq!(s.risk_cap_pct.as_deref(), Some("0.0600"));
     }
 }

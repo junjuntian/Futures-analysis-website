@@ -11,10 +11,14 @@ import {
   getSeatNetPosition,
   type MemberLeg,
   getSpreadMonitor,
+  getSpreadPaperLedger,
   getSpreadVarieties,
   saveSpreadTemplateNote,
   type SpreadMonitorItem,
   type SpreadMonitorTrack,
+  type SpreadPaperBookSummary,
+  type SpreadPaperLedgerResponse,
+  type SpreadPaperTradeItem,
   type SpreadShelf
 } from '../api'
 import {
@@ -87,7 +91,10 @@ async function loadVarietyNames() {
   }
 }
 
+let loadSeq = 0
+
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   try {
     const { data } = await getSpreadMonitor(
@@ -95,21 +102,99 @@ async function load() {
       tradeDate.value || undefined,
       historyMode.value
     )
+    if (seq !== loadSeq) return
     items.value = data.items
     asOf.value = data.as_of
     availableDates.value = data.available_dates
     if (!historyMode.value && !tradeDate.value && data.as_of) tradeDate.value = data.as_of
   } catch (error) {
+    if (seq !== loadSeq) return
     ElMessage.error(error instanceof Error ? error.message : '套利监控读取失败')
     items.value = []
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
+}
+
+const paperLedger = ref<SpreadPaperLedgerResponse | null>(null)
+const paperLoading = ref(false)
+const paperError = ref('')
+const paperBookTab = ref<'S_GUARDED' | 'S_RAW_ALL'>('S_GUARDED')
+
+async function loadPaperLedger() {
+  paperLoading.value = true
+  paperError.value = ''
+  try {
+    const { data } = await getSpreadPaperLedger()
+    paperLedger.value = data
+  } catch (error) {
+    paperError.value = error instanceof Error ? error.message : '前瞻纸面账本读取失败'
+  } finally {
+    paperLoading.value = false
+  }
+}
+
+const paperSummary = (book: 'S_GUARDED' | 'S_RAW_ALL'): SpreadPaperBookSummary | null =>
+  paperLedger.value?.summaries.find((s) => s.book === book) ?? null
+
+const activePaperItems = computed(() =>
+  (paperLedger.value?.items ?? []).filter(
+    (it) =>
+      it.book === paperBookTab.value &&
+      (it.status === 'PENDING_ENTRY' || it.status === 'OPEN' || it.status === 'PENDING_EXIT')
+  )
+)
+
+const settledPaperItems = computed(() =>
+  (paperLedger.value?.items ?? []).filter(
+    (it) =>
+      it.book === paperBookTab.value &&
+      (it.status === 'CLOSED' || it.status === 'SKIPPED_RISK_CAP')
+  )
+)
+
+function paperStatusLabel(status: string): string {
+  if (status === 'PENDING_ENTRY') return '待 T+1 进场'
+  if (status === 'OPEN') return '持仓中'
+  if (status === 'PENDING_EXIT') return '待 T+1 平仓'
+  if (status === 'CLOSED') return '已平仓'
+  if (status === 'SKIPPED_RISK_CAP') return '超6%帽跳过'
+  return status
+}
+
+function paperExitReasonLabel(reason: string | null): string {
+  if (!reason) return '—'
+  if (reason === 'TARGET_MID_50') return '回归50%中线止盈'
+  if (reason === 'STOP_S1') return 'S1缓冲止损'
+  if (reason === 'REDLINE_15D') return '交割红线15日强平'
+  if (reason === 'RISK_CAP_6PCT') return '并发风险达6%上限'
+  if (reason === 'CONTRACT_ENDED') return '合约停止交易封账'
+  return reason
+}
+
+function paperPct(val: string | null | undefined, signed = false): string {
+  if (val == null || val === '') return '—'
+  const n = Number(val)
+  if (!Number.isFinite(n)) return '—'
+  const pctNum = n * 100
+  return `${signed && pctNum >= 0 ? '+' : ''}${pctNum.toFixed(2)}%`
+}
+
+function paperNum(val: string | null | undefined, digits = 1): string {
+  if (val == null || val === '') return '—'
+  const n = Number(val)
+  if (!Number.isFinite(n)) return '—'
+  return n.toFixed(digits)
+}
+
+function paperPairName(item: SpreadPaperTradeItem): string {
+  return `${item.contract_1} − ${item.contract_2}`
 }
 
 onMounted(() => {
   void loadVarietyNames()
   void load()
+  void loadPaperLedger()
   void loadFundFlow()
   void loadBounce()
   void loadJdRoll()
@@ -871,6 +956,180 @@ function openDetail(item: SpreadMonitorItem) {
           </p>
         </div>
       </details>
+
+      <!-- DEC-274: 独立前瞻纸面记账闭环（2026-12-01 起 · S_GUARDED 护栏精选 vs S_RAW_ALL 全池对照） -->
+      <section class="paper-panel" data-testid="spread-paper-panel">
+        <div class="paper-head">
+          <div>
+            <strong>📒 独立前瞻纸面记账闭环（DEC-274 · 2026-12-01 起）</strong>
+            <span class="paper-sub">
+              T+1 结算价成交（扣 5 bps）· S1 缓冲止损 · 回归当年区间 50% 中线止盈 · 距交割红线 ≤15 日强平
+              <template v-if="paperLedger?.as_of"> · 账本截至 {{ paperLedger.as_of }}</template>
+            </span>
+          </div>
+          <div class="paper-tabs">
+            <button
+              type="button"
+              :class="['paper-tab', { on: paperBookTab === 'S_GUARDED' }]"
+              @click="paperBookTab = 'S_GUARDED'"
+            >
+              S_GUARDED 护栏精选（5 池）
+            </button>
+            <button
+              type="button"
+              :class="['paper-tab', { on: paperBookTab === 'S_RAW_ALL' }]"
+              @click="paperBookTab = 'S_RAW_ALL'"
+            >
+              S_RAW_ALL 全池对照（12 池）
+            </button>
+          </div>
+        </div>
+
+        <div v-if="paperLoading" class="paper-muted">正在加载前瞻纸面账本…</div>
+        <div v-else-if="paperError" class="paper-err">{{ paperError }}</div>
+        <template v-else-if="paperLedger">
+          <div class="paper-kpis">
+            <div
+              v-for="bk in (['S_GUARDED', 'S_RAW_ALL'] as const)"
+              :key="bk"
+              :class="['paper-kpi-card', { active: paperBookTab === bk }]"
+              @click="paperBookTab = bk"
+            >
+              <div class="paper-kpi-title">
+                <b>{{ bk === 'S_GUARDED' ? 'S_GUARDED 护栏精选' : 'S_RAW_ALL 全池对照' }}</b>
+                <span class="paper-kpi-tag">
+                  {{ bk === 'S_GUARDED' ? '5 观察池 · 红牌拦截 · 同曲线去重' : '全 12 池无护栏基准' }}
+                </span>
+              </div>
+              <div v-if="paperSummary(bk)" class="paper-kpi-metrics">
+                <span>已平仓 <b>{{ paperSummary(bk)!.closed_count }}</b> 笔</span>
+                <span>胜率 <b>{{ paperPct(paperSummary(bk)!.win_rate) }}</b></span>
+                <span>
+                  等风险净收益
+                  <b :class="Number(paperSummary(bk)!.cum_weighted_return) >= 0 ? 'p-pos' : 'p-neg'">
+                    {{ paperPct(paperSummary(bk)!.cum_weighted_return, true) }}
+                  </b>
+                </span>
+                <span>最大回撤 <b class="p-neg">{{ paperPct(paperSummary(bk)!.max_drawdown) }}</b></span>
+                <span>
+                  在途/挂单
+                  <b>{{ paperSummary(bk)!.pending_entry_count + paperSummary(bk)!.open_count + paperSummary(bk)!.pending_exit_count }}</b>
+                  笔
+                </span>
+                <span>
+                  风险占用
+                  <b>
+                    {{ paperPct(paperSummary(bk)!.active_risk_pct) }}
+                    <template v-if="paperSummary(bk)!.risk_cap_pct"> / {{ paperPct(paperSummary(bk)!.risk_cap_pct) }}</template>
+                  </b>
+                </span>
+                <span v-if="bk === 'S_GUARDED'">
+                  超帽跳过 <b>{{ paperSummary(bk)!.skipped_risk_cap_count }}</b> 笔
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="paper-tables">
+            <div class="paper-subhead">当前在途与挂单（{{ activePaperItems.length }} 笔）</div>
+            <div v-if="!activePaperItems.length" class="paper-empty">当前该账本无在途持仓或待执行挂单。</div>
+            <div v-else class="paper-scroll">
+              <table class="paper-table">
+                <thead>
+                  <tr>
+                    <th>信号日</th>
+                    <th>合约对</th>
+                    <th>池子</th>
+                    <th>方向</th>
+                    <th>状态</th>
+                    <th>进场日 / 结算价差</th>
+                    <th>最新价差 / 浮盈点数</th>
+                    <th>净收益(5bps)</th>
+                    <th>S1止损 / 中线目标</th>
+                    <th>距红线</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="tr in activePaperItems" :key="tr.id">
+                    <td>{{ tr.signal_date }}</td>
+                    <td class="mono"><b>{{ paperPairName(tr) }}</b></td>
+                    <td>{{ tr.pool }}</td>
+                    <td>
+                      <span :class="['paper-dir', tr.direction === 'LONG_SPREAD' ? 'long' : 'short']">
+                        {{ tr.direction === 'LONG_SPREAD' ? '做多价差' : '做空价差' }}
+                      </span>
+                    </td>
+                    <td><span :class="['paper-st', tr.status]">{{ paperStatusLabel(tr.status) }}</span></td>
+                    <td class="mono">
+                      {{ tr.entry_date ?? '待成交' }}
+                      <template v-if="tr.entry_spread"> @ {{ paperNum(tr.entry_spread, 1) }}</template>
+                    </td>
+                    <td class="mono">
+                      {{ paperNum(tr.latest_spread, 1) }}
+                      <template v-if="tr.pnl_points !== null">
+                        · <b :class="Number(tr.pnl_points) >= 0 ? 'p-pos' : 'p-neg'">{{ Number(tr.pnl_points) >= 0 ? '+' : '' }}{{ paperNum(tr.pnl_points, 1) }}</b>
+                      </template>
+                    </td>
+                    <td class="mono">
+                      <b :class="Number(tr.net_return_5bps ?? 0) >= 0 ? 'p-pos' : 'p-neg'">
+                        {{ paperPct(tr.net_return_5bps, true) }}
+                      </b>
+                    </td>
+                    <td class="mono">{{ paperNum(tr.s1_stop_level, 0) }} / {{ paperNum(tr.target_mid_level, 0) }}</td>
+                    <td class="mono">{{ tr.latest_days_left ?? '—' }} 日</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="paper-subhead">已平仓与风控跳过明细（{{ settledPaperItems.length }} 笔）</div>
+            <div v-if="!settledPaperItems.length" class="paper-empty">暂无已结算或跳过记录。</div>
+            <div v-else class="paper-scroll">
+              <table class="paper-table">
+                <thead>
+                  <tr>
+                    <th>信号日</th>
+                    <th>合约对</th>
+                    <th>池子</th>
+                    <th>方向</th>
+                    <th>进场日 @ 价差</th>
+                    <th>出场日 @ 价差</th>
+                    <th>原因</th>
+                    <th>点数</th>
+                    <th>净收益(5bps)</th>
+                    <th>权重 / 加权收益</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="tr in settledPaperItems" :key="tr.id">
+                    <td>{{ tr.signal_date }}</td>
+                    <td class="mono"><b>{{ paperPairName(tr) }}</b></td>
+                    <td>{{ tr.pool }}</td>
+                    <td>
+                      <span :class="['paper-dir', tr.direction === 'LONG_SPREAD' ? 'long' : 'short']">
+                        {{ tr.direction === 'LONG_SPREAD' ? '做多价差' : '做空价差' }}
+                      </span>
+                    </td>
+                    <td class="mono">{{ tr.entry_date ?? '—' }}<template v-if="tr.entry_spread"> @ {{ paperNum(tr.entry_spread, 1) }}</template></td>
+                    <td class="mono">{{ tr.exit_date ?? '—' }}<template v-if="tr.exit_spread"> @ {{ paperNum(tr.exit_spread, 1) }}</template></td>
+                    <td>{{ paperExitReasonLabel(tr.exit_reason) }}</td>
+                    <td class="mono">{{ tr.pnl_points ? `${Number(tr.pnl_points) >= 0 ? '+' : ''}${paperNum(tr.pnl_points, 1)}` : '—' }}</td>
+                    <td class="mono">
+                      <b :class="Number(tr.net_return_5bps ?? 0) >= 0 ? 'p-pos' : 'p-neg'">
+                        {{ paperPct(tr.net_return_5bps, true) }}
+                      </b>
+                    </td>
+                    <td class="mono">
+                      {{ tr.position_weight ? `${(Number(tr.position_weight) * 100).toFixed(0)}%` : '—' }}
+                      · {{ paperPct(tr.weighted_net_return, true) }}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </template>
+      </section>
     </header>
 
     <el-card shadow="never" class="controls">
@@ -1560,12 +1819,62 @@ function openDetail(item: SpreadMonitorItem) {
 .ident .meta {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  row-gap: 4px;
 }
 .ident .asof {
   font-size: 11px;
   color: var(--tv-text-muted);
+  white-space: nowrap;
 }
+.paper-panel {
+  margin-top: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--tv-border);
+  border-radius: 8px;
+  background: var(--tv-bg-card);
+}
+.paper-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.paper-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--tv-text-secondary);
+}
+.paper-tabs { display: inline-flex; border: 1px solid var(--tv-border); border-radius: 6px; overflow: hidden; }
+.paper-tab { padding: 5px 12px; font-size: 12px; border: 0; cursor: pointer; background: var(--tv-bg-inset); color: var(--tv-text-secondary); white-space: nowrap; }
+.paper-tab + .paper-tab { border-left: 1px solid var(--tv-border); }
+.paper-tab.on { background: var(--tv-blue); color: #fff; font-weight: 600; }
+.paper-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.paper-kpi-card { padding: 10px 12px; border: 1px solid var(--tv-border); border-radius: 6px; background: var(--tv-bg-inset); cursor: pointer; }
+.paper-kpi-card.active { border-color: var(--tv-blue); }
+.paper-kpi-title { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 6px; flex-wrap: wrap; }
+.paper-kpi-tag { font-size: 11px; color: var(--tv-text-muted); }
+.paper-kpi-metrics { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 12px; color: var(--tv-text-secondary); font-variant-numeric: tabular-nums; }
+.paper-kpi-metrics b { color: var(--tv-text); }
+.paper-subhead { font-size: 12.5px; font-weight: 600; margin: 10px 0 6px; color: var(--tv-text); }
+.paper-scroll { overflow-x: auto; }
+.paper-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.paper-table th { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--tv-border); background: var(--tv-bg-inset); color: var(--tv-text-secondary); white-space: nowrap; font-weight: 500; }
+.paper-table td { padding: 7px 10px; border-bottom: 1px solid var(--tv-border); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.paper-dir { padding: 1px 6px; border-radius: 3px; font-size: 11px; font-weight: 600; }
+.paper-dir.long { background: var(--tv-up-bg); color: var(--tv-up); }
+.paper-dir.short { background: var(--tv-down-bg); color: var(--tv-down); }
+.paper-st { padding: 1px 6px; border-radius: 3px; font-size: 11px; background: var(--tv-blue-bg); color: var(--tv-blue); }
+.paper-st.PENDING_EXIT { background: var(--tv-warn-bg); color: var(--tv-warn); }
+.paper-empty, .paper-muted { font-size: 12px; color: var(--tv-text-muted); padding: 8px 0; }
+.paper-err { font-size: 12px; color: var(--tv-up); padding: 8px 0; }
+.p-pos { color: var(--tv-up) !important; }
+.p-neg { color: var(--tv-down) !important; }
+.mono { font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .ident .now {
   font-size: 24px;
   font-weight: 700;

@@ -458,6 +458,14 @@ export function bufferedStopS1(
  * 实证边界（V04-ARB-DEEP-R1）：原六池 M3 顺向均值 +0.84% vs 逆向 −1.34%（双侧 p=0.0060），
  * 仅作方向辅助与逆向避雷标，不替代策略底座。
  */
+function isoDayDiff(a: string | null | undefined, b: string | null | undefined): number | null {
+  if (!a || !b) return null
+  const ta = Date.parse(`${a.slice(0, 10)}T00:00:00Z`)
+  const tb = Date.parse(`${b.slice(0, 10)}T00:00:00Z`)
+  if (!Number.isFinite(ta) || !Number.isFinite(tb)) return null
+  return Math.abs(ta - tb) / 86_400_000
+}
+
 export function m3SpreadOverlay(
   item: Pick<
     SpreadMonitorItem,
@@ -477,8 +485,10 @@ export function m3SpreadOverlay(
     const fg = radar.by_instrument['FG']
     const sa = radar.by_instrument['SA']
     if (!fg || !sa || fg.grp_side === null || sa.grp_side === null) return null
-    const diff = fg.grp_side - sa.grp_side
     const dataDate = fg.seat_data_date ?? sa.seat_data_date ?? radar.signal_date
+    const gapDays = isoDayDiff(item.trade_date, dataDate)
+    if (gapDays === null || gapDays > 3) return null
+    const diff = fg.grp_side - sa.grp_side
     const sideText = (v: number) => (v > 0 ? '偏多' : v < 0 ? '偏空' : '中性')
     const baseDetail =
       `公开席位 4 家全品种轧差（数据日 ${dataDate ?? '—'}）：玻璃 ${sideText(fg.grp_side)}（净 ${fg.net_grp ?? '—'}）` +
@@ -507,6 +517,8 @@ export function m3SpreadOverlay(
   const row = radar.by_instrument[item.instrument_1]
   if (!row || row.grp_side === null) return null
   const dataDate = row.seat_data_date ?? radar.signal_date
+  const gapDays = isoDayDiff(item.trade_date, dataDate)
+  if (gapDays === null || gapDays > 3) return null
   const sideWord = row.grp_side > 0 ? '偏多' : row.grp_side < 0 ? '偏空' : '中性'
   const rejectSuffix = cautionRejectPool
     ? ' 注意：该品种自身跨月在 V04 零前视实测中属历史负期望淘汰池，M3 不可用于放大仓位。'

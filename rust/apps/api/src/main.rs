@@ -53,6 +53,7 @@ use uuid::Uuid;
         spread_analytics::create_seat_member_favorite,
         spread_analytics::delete_seat_member_favorite,
         spread_analytics::query_spread_monitor,
+        spread_analytics::query_spread_paper_ledger,
         spread_analytics::query_data_health,
         spread_analytics::query_overview_report,
         spread_analytics::save_overview_report_levels,
@@ -169,6 +170,9 @@ use uuid::Uuid;
         ,spread_analytics::SpreadMonitorResponse
         ,spread_analytics::SpreadMonitorItem
         ,spread_analytics::SpreadMonitorTrack
+        ,spread_analytics::SpreadPaperLedgerResponse
+        ,spread_analytics::SpreadPaperBookSummary
+        ,spread_analytics::SpreadPaperTradeItem
     )),
     modifiers(&SecurityAddon)
 )]
@@ -321,6 +325,10 @@ fn router(
             get(spread_analytics::query_spread_monitor),
         )
         .route(
+            "/api/v1/spread-analytics/monitor/paper-ledger",
+            get(spread_analytics::query_spread_paper_ledger),
+        )
+        .route(
             "/api/v1/overview/data-health",
             get(spread_analytics::query_data_health),
         )
@@ -450,6 +458,7 @@ mod tests {
                 "delete",
             ),
             ("/api/v1/spread-analytics/monitor", "get"),
+            ("/api/v1/spread-analytics/monitor/paper-ledger", "get"),
             ("/api/v1/spread-analytics/favorites", "get"),
             ("/api/v1/spread-analytics/favorites", "post"),
             ("/api/v1/spread-analytics/favorites/{favorite_id}", "delete"),

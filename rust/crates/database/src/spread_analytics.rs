@@ -4115,3 +4115,105 @@ fn monitor_row(row: sqlx::postgres::PgRow) -> SpreadMonitorRow {
         spread_sigma: row.get("spread_sigma"),
     }
 }
+
+/// 套利监控前瞻纸面账本记录（DEC-274）。数值列一律 `::text` 转出避免浮点精度损耗。
+#[derive(Debug, Clone)]
+pub struct SpreadPaperTradeRow {
+    pub id: i64,
+    pub book: String,
+    pub signal_date: Date,
+    pub pool: String,
+    pub instrument_1: String,
+    pub contract_1: String,
+    pub instrument_2: String,
+    pub contract_2: String,
+    pub is_cross_variety: bool,
+    pub direction: String,
+    pub status: String,
+    pub risk_budget_pct: String,
+    pub position_weight: Option<String>,
+    pub signal_spread: String,
+    pub s1_stop_level: Option<String>,
+    pub target_mid_level: Option<String>,
+    pub stop_distance_pts: Option<String>,
+    pub entry_date: Option<Date>,
+    pub entry_spread: Option<String>,
+    pub entry_leg_ref_price: Option<String>,
+    pub latest_date: Option<Date>,
+    pub latest_spread: Option<String>,
+    pub latest_days_left: Option<i32>,
+    pub held_days: i32,
+    pub exit_trigger_date: Option<Date>,
+    pub exit_reason: Option<String>,
+    pub exit_date: Option<Date>,
+    pub exit_spread: Option<String>,
+    pub pnl_points: Option<String>,
+    pub gross_return: Option<String>,
+    pub net_return_5bps: Option<String>,
+    pub weighted_net_return: Option<String>,
+    pub note: Option<String>,
+}
+
+pub async fn load_spread_paper_trades(
+    pool: &PgPool,
+    workspace_id: Uuid,
+) -> Result<Vec<SpreadPaperTradeRow>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    set_workspace(&mut tx, workspace_id).await?;
+    let rows = sqlx::query(
+        "select id, book, signal_date, pool,
+                instrument_1, contract_1, instrument_2, contract_2, is_cross_variety,
+                direction, status, risk_budget_pct::text, position_weight::text,
+                signal_spread::text, s1_stop_level::text, target_mid_level::text,
+                stop_distance_pts::text, entry_date, entry_spread::text,
+                entry_leg_ref_price::text, latest_date, latest_spread::text,
+                latest_days_left, held_days, exit_trigger_date, exit_reason,
+                exit_date, exit_spread::text, pnl_points::text, gross_return::text,
+                net_return_5bps::text, weighted_net_return::text, note
+           from spread_paper_trades
+          where workspace_id = $1
+          order by signal_date desc, id desc",
+    )
+    .bind(workspace_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| SpreadPaperTradeRow {
+            id: row.get("id"),
+            book: row.get("book"),
+            signal_date: row.get("signal_date"),
+            pool: row.get("pool"),
+            instrument_1: row.get("instrument_1"),
+            contract_1: row.get("contract_1"),
+            instrument_2: row.get("instrument_2"),
+            contract_2: row.get("contract_2"),
+            is_cross_variety: row.get("is_cross_variety"),
+            direction: row.get("direction"),
+            status: row.get("status"),
+            risk_budget_pct: row.get("risk_budget_pct"),
+            position_weight: row.get("position_weight"),
+            signal_spread: row.get("signal_spread"),
+            s1_stop_level: row.get("s1_stop_level"),
+            target_mid_level: row.get("target_mid_level"),
+            stop_distance_pts: row.get("stop_distance_pts"),
+            entry_date: row.get("entry_date"),
+            entry_spread: row.get("entry_spread"),
+            entry_leg_ref_price: row.get("entry_leg_ref_price"),
+            latest_date: row.get("latest_date"),
+            latest_spread: row.get("latest_spread"),
+            latest_days_left: row.get("latest_days_left"),
+            held_days: row.get("held_days"),
+            exit_trigger_date: row.get("exit_trigger_date"),
+            exit_reason: row.get("exit_reason"),
+            exit_date: row.get("exit_date"),
+            exit_spread: row.get("exit_spread"),
+            pnl_points: row.get("pnl_points"),
+            gross_return: row.get("gross_return"),
+            net_return_5bps: row.get("net_return_5bps"),
+            weighted_net_return: row.get("weighted_net_return"),
+            note: row.get("note"),
+        })
+        .collect())
+}

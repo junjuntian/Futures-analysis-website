@@ -389,6 +389,36 @@ else
   echo "SPREAD_MONITOR_SKIPPED missing $SPREAD_MONITOR" >&2
 fi
 
+# 套利监控独立前瞻纸面记账闭环（DEC-274）：紧跟在 compute-spread-monitor.sql 之后，
+# 从 2026-12-01 起按交易日严格顺序推进 S_GUARDED 与 S_RAW_ALL 两本零前视纸面账本。
+PAPER_SCRIPT="$previous_release_dir/deploy/collector/update-spread-paper-ledger.py"
+PAPER_LOAD="$previous_release_dir/deploy/collector/load-spread-paper-ledger.sql"
+if [ -r "$PAPER_SCRIPT" ] && [ -r "$PAPER_LOAD" ]; then
+  rm -f /opt/futures-platform/load/paper_monitor.csv \
+        /opt/futures-platform/load/paper_prices.csv \
+        /opt/futures-platform/load/spread_paper_trades.csv
+  if "${COMPOSE[@]}" exec -T postgres psql -U futures_app -d futures_platform -v ON_ERROR_STOP=1 -c "\copy (select workspace_id, trade_date, instrument_1, contract_1, instrument_2, contract_2, is_cross_variety, spread, pair_low, pair_high, pair_position, prev_pair_position, pair_pos_lo20, pair_pos_hi20, turn_crosses_low_20, turn_crosses_high_20, revert_low_n, revert_low_drift, revert_low_mae, revert_high_n, revert_high_drift, revert_high_mae from spread_monitor_daily where trade_date >= date '2026-12-01' order by trade_date, instrument_1, contract_1, contract_2) to stdout with (format csv, header true)" \
+       > /opt/futures-platform/load/paper_monitor.csv && \
+     "${COMPOSE[@]}" exec -T postgres psql -U futures_app -d futures_platform -v ON_ERROR_STOP=1 -c "\copy (select distinct on (workspace_id, trade_date, contract) workspace_id, trade_date, contract, coalesce(settlement_price, close_price) as settlement_price from price_history where trade_date >= date '2026-12-01' and coalesce(settlement_price, close_price) is not null order by workspace_id, trade_date, contract, case when source like '%_official%' then 0 when source = 'akshare_v1' then 1 when source like 'eastmoney%' then 2 when source like 'sina%' then 3 else 4 end, source) to stdout with (format csv, header true)" \
+       > /opt/futures-platform/load/paper_prices.csv && \
+     "${COMPOSE[@]}" run --rm --no-deps \
+       -v "$PAPER_SCRIPT":/tmp/update-spread-paper-ledger.py:ro \
+       -v /opt/futures-platform/load:/tmp/load \
+       --entrypoint python collector /tmp/update-spread-paper-ledger.py \
+       --monitor-csv /tmp/load/paper_monitor.csv \
+       --prices-csv /tmp/load/paper_prices.csv \
+       --out /tmp/load/spread_paper_trades.csv \
+       --start-date 2026-12-01; then
+    postgres_id=$("${COMPOSE[@]}" ps -q postgres)
+    docker cp /opt/futures-platform/load/spread_paper_trades.csv "$postgres_id":/tmp/spread_paper_trades.csv
+    "${COMPOSE[@]}" exec -T postgres \
+      psql -U futures_app -d futures_platform -v ON_ERROR_STOP=1 < "$PAPER_LOAD" \
+      || echo "SPREAD_PAPER_LOAD_FAILED 纸面账本装载失败" >&2
+  else
+    echo "SPREAD_PAPER_UPDATE_FAILED 纸面账本更新失败" >&2
+  fi
+fi
+
 # 投影做完了，现在才把采集的失败如实抛出去——cron 的邮件与退出码仍然看得到它，
 # 只是不再因为它而丢掉当天其余四家交易所的数据。
 exit "$COLLECTION_STATUS"
