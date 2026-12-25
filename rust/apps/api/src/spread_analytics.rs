@@ -102,7 +102,8 @@ type SeatMetaCache = Arc<
     tokio::sync::RwLock<HashMap<(Uuid, String), (Option<OffsetDateTime>, Instant, Vec<String>)>>,
 >;
 
-type SeatMetaInflight = Arc<tokio::sync::Mutex<HashMap<(Uuid, String), Arc<tokio::sync::Mutex<()>>>>>;
+type SeatMetaInflight =
+    Arc<tokio::sync::Mutex<HashMap<(Uuid, String), Arc<tokio::sync::Mutex<()>>>>>;
 
 fn insert_report_cache(
     cache: &mut HashMap<(Uuid, Date), (Option<OffsetDateTime>, serde_json::Value)>,
