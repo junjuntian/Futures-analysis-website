@@ -9777,3 +9777,13 @@ M3 是既有 `V03-M1-SeatTiered-Shadow` 的页面名称。它沿用 M1 的合约
 ## DEC-272 产业 AI 雷达快讯与盘前锁定记录分页
 
 2026-12-11 产业 AI 雷达的快讯和每日盘前锁定记录采用与黄金信号页同款的分页控件。两处默认每页 5 条或 5 行，可切换为 5、10、20、50，切换后回到第 1 页。快讯筛选变更或数据更新使总页数减少时回到第 1 页，筛选按钮继续显示全量计数。锁定记录缩减时，超出的页码回退到最后一个有效页。
+
+## DEC-273 2026-12-25 生产巡检 P0/P1 加固与 AI 雷达在途持仓表行高修复
+
+针对 2026-12-25 生产巡检实测发现的问题与页面截图反馈，一次性完成以下最小改动修复：
+1. **恢复现货基差采集并防静默断更（`deploy/collector/fetch-spot-basis.py`）**：因 `akshare.futures_spot_price` 内部硬编码全表品种遇到生意社新增 `'瓦楞原纸'` 报错后返回空表，导致 `spot_basis_history` 自 `2026-11-26` 起静默停更近 1 个月。改为直接用 `requests` + `pandas.read_html` 解析生意社 HTML 页面，仅提取监控的 6 品种（未知品种跳过），严格保持 `JD × 500` / `FG × 80` / `LH × 1000` 单位换算与基差计算；异常不再被吞掉，且区间 ≥5 个工作日零行时告警并返回非零退出码。
+2. **API 进程内缓存有界化 + `seat_meta` 并发合并（`rust/apps/api/src/spread_analytics.rs`、`main.rs`）**：为 `report_cache`（上限 8）、`net_position_cache`（上限 160）、`seat_meta_cache`（上限 512）增加基于版本失效与最老时间/日期的确定性容量淘汰，防止长期运行吃满生产 Swap；新增 `seat_meta_inflight`（per-key singleflight）合并多小窗并发穿透查库。
+3. **高频慢 SQL 优化（`rust/crates/database/src/spread_analytics.rs`）**：新增 `seat_member_variants_many`（1 次跳跃扫描批量展开原始会员变体），将 `load_report_nets` 与 `load_report_cost_rows` 的 `WHERE` 过滤改为原始 `s.member = any($3::text[])`；将 `seat_trade_dates`（无会员过滤时）与 `seat_published_dates` 改为基于索引的递归跳跃扫描。
+4. **AI 雷达同步与待平仓单补全（`ops/sync_v03_ai_radar.py`）**：补全仅存在于 `scorer.pending_positions` 中的 `EXIT_SIGNALED_WAIT_NEXT_OPEN` 待平仓单；本地与远端临时文件改为带 PID 后缀消除早盘并发写冲突；剔除与 `trades` 重复的 `trades_sample` 并改为紧凑 JSON；同时关闭本机 `FuturesWebsite_SyncV03_Morning` / `FuturesAI_V03_Morning` 的 `StartWhenAvailable` 避免开机并发竞态与迟到补跑。
+5. **AI 雷达在途持仓表行高 UI 修复（`frontend/src/views/AiRadarView.vue`）**：将 `bayes_probability` 长文本从窄窄的「品种」列拆出为独立的「动态胜率（先验→入场→当前）」列，并为在途/已平仓/锁定记录表短单元格统一加 `white-space: nowrap`，彻底消除行高被撑爆与列挤压。
+6. **引擎日志降噪（`engine/hog_money.py`）**：CSV 读取显式指定 `dtype={"contract": str}` 与 `low_memory=False`，消除每日 `DtypeWarning`。

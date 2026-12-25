@@ -6,7 +6,10 @@ use domain::spread_analytics::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use std::{collections::HashMap, time::Duration as StdDuration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration as StdDuration,
+};
 use time::{Date, Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -1475,6 +1478,32 @@ mod tests {
             !RAW_MEMBER_WALK_SQL.contains("regexp_replace"),
             "跳跃扫描里不许有函数包装"
         );
+        let nets = report_nets_sql();
+        assert!(
+            nets.contains("s.member = any($3::text[])"),
+            "报告表净仓过滤必须走原始 member 列"
+        );
+        assert!(
+            !nets.contains("= any($3::text[])")
+                || !nets.contains(&format!("{} = any($3::text[])", member_key_sql())),
+            "报告表净仓 WHERE 不得对 member 套归一化函数"
+        );
+        let costs = report_cost_rows_sql();
+        assert!(
+            costs.contains("member = any($3::text[])")
+                && costs.contains("s.member = any($3::text[])"),
+            "报告表筹码过滤必须走原始 member 列"
+        );
+        assert!(
+            !costs.contains(&format!("{} = any($3::text[])", member_key_sql())),
+            "报告表筹码 WHERE 不得对 member 套归一化函数"
+        );
+        assert!(
+            SEAT_TRADE_DATES_WALK_SQL.contains("trade_date < walk.trade_date")
+                && SEAT_PUBLISHED_DATES_INST_WALK_SQL.contains("trade_date > walk.trade_date")
+                && SEAT_PUBLISHED_DATES_CONTRACT_WALK_SQL.contains("trade_date > walk.trade_date"),
+            "日期枚举必须走索引跳跃扫描"
+        );
     }
 
     #[test]
@@ -2276,6 +2305,40 @@ async fn seat_member_variants(
     Ok(variants)
 }
 
+/// 批量将多个归一化会员名展开为库内原始 `member` 变体集合（只做 1 次跳跃扫描）。
+async fn seat_member_variants_many(
+    tx: &mut sqlx::PgConnection,
+    workspace_id: Uuid,
+    members: &[String],
+) -> Result<Vec<String>, sqlx::Error> {
+    if members.is_empty() {
+        return Ok(Vec::new());
+    }
+    let raw = sqlx::query_scalar::<_, String>(RAW_MEMBER_WALK_SQL)
+        .bind(workspace_id)
+        .bind(None::<&str>)
+        .fetch_all(&mut *tx)
+        .await?;
+    let wanted: HashSet<&str> = members.iter().map(String::as_str).collect();
+    let mut matched_normalized: HashSet<String> = HashSet::new();
+    let mut variants: Vec<String> = Vec::new();
+    for name in raw {
+        let norm = normalize_member(&name);
+        if wanted.contains(norm.as_str()) {
+            matched_normalized.insert(norm);
+            variants.push(name);
+        }
+    }
+    for name in members {
+        if !matched_normalized.contains(name) {
+            variants.push(name.clone());
+        }
+    }
+    variants.sort();
+    variants.dedup();
+    Ok(variants)
+}
+
 /// 席位来源的可信度。同一天同一榜同一会员可能有不止一个源——郑商所 08-07 就同时有
 /// czce_official 与 akshare_v1，两边数字未必一致。不排序去重的话，席位页会把同一天
 /// 的同一家显示两次。
@@ -2580,6 +2643,62 @@ pub async fn load_seat_positions(
         .collect())
 }
 
+const SEAT_TRADE_DATES_WALK_SQL: &str = "with recursive walk as (
+     select max(trade_date) as trade_date
+       from seat_history
+      where workspace_id = $1
+     union all
+     select (
+         select max(trade_date)
+           from seat_history
+          where workspace_id = $1
+            and trade_date < walk.trade_date
+     )
+       from walk
+      where walk.trade_date is not null
+ )
+ select trade_date from walk where trade_date is not null limit $2";
+
+const SEAT_PUBLISHED_DATES_INST_WALK_SQL: &str = "with recursive walk as (
+     select min(trade_date) as trade_date
+       from seat_history
+      where workspace_id = $1 and instrument = $2
+        and not is_variety_total
+        and rank_type in ('long', 'short')
+     union all
+     select (
+         select min(trade_date)
+           from seat_history
+          where workspace_id = $1 and instrument = $2
+            and not is_variety_total
+            and rank_type in ('long', 'short')
+            and trade_date > walk.trade_date
+     )
+       from walk
+      where walk.trade_date is not null
+ )
+ select trade_date from walk where trade_date is not null order by trade_date";
+
+const SEAT_PUBLISHED_DATES_CONTRACT_WALK_SQL: &str = "with recursive walk as (
+     select min(trade_date) as trade_date
+       from seat_history
+      where workspace_id = $1 and instrument = $2 and contract = $3
+        and not is_variety_total
+        and rank_type in ('long', 'short')
+     union all
+     select (
+         select min(trade_date)
+           from seat_history
+          where workspace_id = $1 and instrument = $2 and contract = $3
+            and not is_variety_total
+            and rank_type in ('long', 'short')
+            and trade_date > walk.trade_date
+     )
+       from walk
+      where walk.trade_date is not null
+ )
+ select trade_date from walk where trade_date is not null order by trade_date";
+
 /// 某品种有席位数据的交易日，最新在前。界面的日期选择器要靠它——
 /// 让人去选一个根本没有数据的日子，然后看到一张空表，是最没必要的一种困惑。
 pub async fn seat_trade_dates(
@@ -2590,21 +2709,30 @@ pub async fn seat_trade_dates(
 ) -> Result<Vec<Date>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     set_workspace(&mut tx, workspace_id).await?;
-    let member_variants = match member {
-        Some(name) => Some(seat_member_variants(&mut tx, workspace_id, name).await?),
-        None => None,
+    let rows = match member {
+        Some(name) => {
+            let member_variants = seat_member_variants(&mut tx, workspace_id, name).await?;
+            sqlx::query_scalar::<_, Date>(
+                // 过滤走原始列，理由见 MEMBER_KEY 上的教训。
+                "select distinct trade_date from seat_history
+                  where workspace_id = $1 and member = any($2)
+                  order by trade_date desc limit $3",
+            )
+            .bind(workspace_id)
+            .bind(member_variants)
+            .bind(limit)
+            .fetch_all(&mut *tx)
+            .await?
+        }
+        None => {
+            // 无会员过滤时改走索引跳跃扫描，避免全表 distinct 排序（DEC-255 / DEC-273）。
+            sqlx::query_scalar::<_, Date>(SEAT_TRADE_DATES_WALK_SQL)
+                .bind(workspace_id)
+                .bind(limit)
+                .fetch_all(&mut *tx)
+                .await?
+        }
     };
-    let rows = sqlx::query_scalar::<_, Date>(
-        // 过滤走原始列，理由见 MEMBER_KEY 上的教训。
-        "select distinct trade_date from seat_history
-              where workspace_id = $1 and ($2::text[] is null or member = any($2))
-              order by trade_date desc limit $3",
-    )
-    .bind(workspace_id)
-    .bind(member_variants)
-    .bind(limit)
-    .fetch_all(&mut *tx)
-    .await?;
     tx.commit().await?;
     Ok(rows)
 }
@@ -2889,20 +3017,23 @@ pub async fn seat_published_dates(
 ) -> Result<Vec<Date>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     set_workspace(&mut tx, workspace_id).await?;
-    let rows = sqlx::query_scalar::<_, Date>(
-        "select distinct trade_date from seat_history
-          where workspace_id = $1 and instrument = $2
-            and ($3::text is null or contract = $3)
-            -- 一律看逐合约行:汇总行是我们自算的,不能拿来判断交易所发没发。
-            and not is_variety_total
-            and rank_type in ('long', 'short')
-          order by trade_date",
-    )
-    .bind(workspace_id)
-    .bind(instrument)
-    .bind(contract)
-    .fetch_all(&mut *tx)
-    .await?;
+    let rows = match contract {
+        Some(code) => {
+            sqlx::query_scalar::<_, Date>(SEAT_PUBLISHED_DATES_CONTRACT_WALK_SQL)
+                .bind(workspace_id)
+                .bind(instrument)
+                .bind(code)
+                .fetch_all(&mut *tx)
+                .await?
+        }
+        None => {
+            sqlx::query_scalar::<_, Date>(SEAT_PUBLISHED_DATES_INST_WALK_SQL)
+                .bind(workspace_id)
+                .bind(instrument)
+                .fetch_all(&mut *tx)
+                .await?
+        }
+    };
     tx.commit().await?;
     Ok(rows)
 }
@@ -3254,21 +3385,8 @@ pub struct ReportNetRow {
     pub inferable: bool,
 }
 
-/// 报告表要用的「昨 / 今净持仓」。
-///
-/// 「昨」逐品种取**该品种上一个有席位数据的交易日**，不是简单地减一天，也不是全局
-/// 统一取一个日子：上期所与郑商所到货时间不同，一刀切会把某个品种的昨仓取成前天，
-/// 而表上看不出来——只会显示成「这家昨天没动」。
-pub async fn load_report_nets(
-    pool: &PgPool,
-    workspace_id: Uuid,
-    instruments: &[String],
-    members: &[String],
-    trade_date: Date,
-) -> Result<(Vec<ReportNetRow>, Vec<ReportNetRow>), sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    set_workspace(&mut tx, workspace_id).await?;
-    let sql = format!(
+fn report_nets_sql() -> String {
+    format!(
         "with prev as (
              select instrument, max(trade_date) as trade_date
                from seat_history
@@ -3286,7 +3404,7 @@ pub async fn load_report_nets(
                 and not s.is_variety_total and s.contract is not null
                 and s.rank_type in ('long', 'short')
                 and (s.trade_date = $4 or s.trade_date = p.trade_date)
-                and {member_key} = any($3::text[])
+                and s.member = any($3::text[])
               order by s.instrument, {member_key}, s.contract, s.trade_date, s.rank_type,
                        {source_rank}, s.source
          )
@@ -3304,11 +3422,29 @@ pub async fn load_report_nets(
           group by member_key, instrument, trade_date",
         member_key = member_key_sql(),
         source_rank = SEAT_SOURCE_RANK,
-    );
+    )
+}
+
+/// 报告表要用的「昨 / 今净持仓」。
+///
+/// 「昨」逐品种取**该品种上一个有席位数据的交易日**，不是简单地减一天，也不是全局
+/// 统一取一个日子：上期所与郑商所到货时间不同，一刀切会把某个品种的昨仓取成前天，
+/// 而表上看不出来——只会显示成「这家昨天没动」。
+pub async fn load_report_nets(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    instruments: &[String],
+    members: &[String],
+    trade_date: Date,
+) -> Result<(Vec<ReportNetRow>, Vec<ReportNetRow>), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    set_workspace(&mut tx, workspace_id).await?;
+    let member_variants = seat_member_variants_many(&mut tx, workspace_id, members).await?;
+    let sql = report_nets_sql();
     let rows = sqlx::query(&sql)
         .bind(workspace_id)
         .bind(instruments)
-        .bind(members)
+        .bind(&member_variants)
         .bind(trade_date)
         .fetch_all(&mut *tx)
         .await?;
@@ -3333,29 +3469,15 @@ pub async fn load_report_nets(
     Ok((today, yesterday))
 }
 
-/// 报告表里「筹码」一列的取数：只捞**当日仍有持仓的那些合约**的完整历史。
-///
-/// 为什么可以只捞这些：筹码是当日各腿的加权成本，而某个合约的成本只取决于它自己
-/// 那一段历史——当日没有持仓的合约对当日的两腿没有任何贡献。所以结果与席位页
-/// 逐字相同（两边喂的都是 `build_variety_series`），代价却小得多：永安黄金全史
-/// 81 个合约 10,125 行，当日在手的只有 3 个合约。
-pub async fn load_report_cost_rows(
-    pool: &PgPool,
-    workspace_id: Uuid,
-    instruments: &[String],
-    members: &[String],
-    trade_date: Date,
-) -> Result<Vec<(String, String, VarietyBuildingRow)>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    set_workspace(&mut tx, workspace_id).await?;
-    let sql = format!(
+fn report_cost_rows_sql() -> String {
+    format!(
         "with held as (
              select distinct {member_key} as member_key, instrument, contract
                from seat_history
               where workspace_id = $1 and instrument = any($2::text[])
                 and trade_date = $4 and not is_variety_total and contract is not null
                 and rank_type in ('long', 'short')
-                and {member_key} = any($3::text[])
+                and member = any($3::text[])
          ), picked as (
              select distinct on (s.instrument, {member_key}, s.contract, s.trade_date, s.rank_type)
                     s.instrument, {member_key} as member_key, s.contract, s.trade_date,
@@ -3366,6 +3488,7 @@ pub async fn load_report_cost_rows(
                 and h.instrument = s.instrument
                 and h.contract = s.contract
               where s.workspace_id = $1 and not s.is_variety_total
+                and s.member = any($3::text[])
                 and s.rank_type in ('long', 'short')
                 -- 未来的行不能进来：报告要能翻回历史某一天，那天之后发生的事
                 -- 不该影响那天的成本。
@@ -3398,11 +3521,30 @@ pub async fn load_report_cost_rows(
         member_key = member_key_sql(),
         source_rank = SEAT_SOURCE_RANK,
         price_rank = PRICE_SOURCE_RANK,
-    );
+    )
+}
+
+/// 报告表里「筹码」一列的取数：只捞**当日仍有持仓的那些合约**的完整历史。
+///
+/// 为什么可以只捞这些：筹码是当日各腿的加权成本，而某个合约的成本只取决于它自己
+/// 那一段历史——当日没有持仓的合约对当日的两腿没有任何贡献。所以结果与席位页
+/// 逐字相同（两边喂的都是 `build_variety_series`），代价却小得多：永安黄金全史
+/// 81 个合约 10,125 行，当日在手的只有 3 个合约。
+pub async fn load_report_cost_rows(
+    pool: &PgPool,
+    workspace_id: Uuid,
+    instruments: &[String],
+    members: &[String],
+    trade_date: Date,
+) -> Result<Vec<(String, String, VarietyBuildingRow)>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    set_workspace(&mut tx, workspace_id).await?;
+    let member_variants = seat_member_variants_many(&mut tx, workspace_id, members).await?;
+    let sql = report_cost_rows_sql();
     let rows = sqlx::query(&sql)
         .bind(workspace_id)
         .bind(instruments)
-        .bind(members)
+        .bind(&member_variants)
         .bind(trade_date)
         .fetch_all(&mut *tx)
         .await?;

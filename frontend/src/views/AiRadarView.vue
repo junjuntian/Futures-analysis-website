@@ -117,7 +117,7 @@ interface ForwardStrategyScore {
   cum_5bps: number
   worst_trade_5bps: number
   sharpe_5bps: number
-  trades_sample: MaturedTradeItem[]
+  trades_sample?: MaturedTradeItem[]
   trades?: MaturedTradeItem[]
 }
 
@@ -312,6 +312,10 @@ const allOpenPositions = computed(() => {
   }))
   return [...m1, ...m2]
 })
+
+const hasOpenProbabilities = computed(() =>
+  allOpenPositions.value.some((pos) => Boolean(pos.bayes_probability))
+)
 
 const isSealedTimely = computed(() => {
   const s = data.value?.latest_signal
@@ -1112,7 +1116,7 @@ function fmtBjt(iso: string | undefined): string {
           </div>
           <div v-if="!allOpenPositions.length" class="empty-tip">当前无在途持仓。</div>
           <div v-else class="scroll-x">
-            <table>
+            <table class="open-pos-table" data-testid="open-positions-table">
               <thead>
                 <tr>
                   <th>所属策略</th>
@@ -1122,6 +1126,7 @@ function fmtBjt(iso: string | undefined): string {
                   <th>信号发出日</th>
                   <th>进场开盘价</th>
                   <th>持仓进度 / 最新收盘浮盈</th>
+                  <th v-if="hasOpenProbabilities">动态胜率（先验→入场→当前）</th>
                   <th>收盘止损比例</th>
                   <th>收盘止损触发价</th>
                   <th>最长持有上限</th>
@@ -1135,26 +1140,19 @@ function fmtBjt(iso: string | undefined): string {
                       {{ pos.strategyLabel }}
                     </span>
                   </td>
-                  <td><b>{{ pos.name }}</b>
-                    <small v-if="pos.bayes_probability" class="p2c-card-note">
-                      {{ probabilityText(pos.bayes_probability) }}
-                      <span v-if="pos.bayes_probability.posterior_trace.length">
-                        · {{ pos.bayes_probability.posterior_trace.at(-1)?.date }}
-                      </span>
-                    </small>
-                  </td>
-                  <td class="mono">{{ pos.locked_contract }}</td>
-                  <td>
+                  <td class="cell-nowrap" data-testid="open-pos-inst"><b>{{ pos.name }}</b></td>
+                  <td class="mono cell-nowrap">{{ pos.locked_contract }}</td>
+                  <td class="cell-nowrap">
                     <span :class="['act-pill sm', pos.side === 'LONG' ? 'act-long' : 'act-short']">
                       {{ pos.side === 'LONG' ? '做多 LONG' : '做空 SHORT' }}
                     </span>
                   </td>
-                  <td>{{ pos.signal_date }} ({{ pos.session === 'evening' ? '晚盘后' : '早盘前' }})</td>
-                  <td class="mono">
+                  <td class="cell-nowrap">{{ pos.signal_date }} ({{ pos.session === 'evening' ? '晚盘后' : '早盘前' }})</td>
+                  <td class="mono cell-nowrap">
                     {{ pos.entry_open_price ?? pos.entry_ref_price }}
                     <small v-if="pos.entry_date" class="muted">({{ pos.entry_date.slice(5) }})</small>
                   </td>
-                  <td class="mono">
+                  <td class="mono cell-nowrap">
                     <template v-if="pos.held_days != null">
                       <span>{{ pos.held_days }}/{{ pos.horizon_trading_days }} 日 · </span>
                       <b :class="(pos.unrealized_net5 ?? 0) >= 0 ? 'red' : 'green'">{{ pct2Signed(pos.unrealized_net5) }}</b>
@@ -1162,13 +1160,22 @@ function fmtBjt(iso: string | undefined): string {
                     </template>
                     <span v-else class="muted">待开盘进场</span>
                   </td>
-                  <td class="mono">-{{ pct1(pos.stop_pct) }}</td>
-                  <td class="mono">
+                  <td v-if="hasOpenProbabilities" class="cell-nowrap" data-testid="open-pos-prob">
+                    <template v-if="pos.bayes_probability">
+                      <span class="prob-inline">{{ probabilityText(pos.bayes_probability) }}</span>
+                      <small v-if="pos.bayes_probability.posterior_trace.length" class="muted prob-date">
+                        更新 {{ pos.bayes_probability.posterior_trace.at(-1)?.date }}
+                      </small>
+                    </template>
+                    <span v-else class="muted">—</span>
+                  </td>
+                  <td class="mono cell-nowrap">-{{ pct1(pos.stop_pct) }}</td>
+                  <td class="mono cell-nowrap">
                     <b>{{ pos.stop_close_price ?? '—' }}</b>
                     <small class="muted">（仅看收盘）</small>
                   </td>
-                  <td>{{ pos.horizon_trading_days }} 个交易日（{{ exitOpenSlotLabel(pos.instrument) }}）</td>
-                  <td class="mono muted">{{ fmtBjt(pos.sealed_at_bjt) }}</td>
+                  <td class="cell-nowrap">{{ pos.horizon_trading_days }} 个交易日（{{ exitOpenSlotLabel(pos.instrument) }}）</td>
+                  <td class="mono muted cell-nowrap">{{ fmtBjt(pos.sealed_at_bjt) }}</td>
                 </tr>
               </tbody>
             </table>
@@ -1193,19 +1200,19 @@ function fmtBjt(iso: string | undefined): string {
                 </thead>
                 <tbody>
                   <tr v-for="tr in allMaturedTrades" :key="tr.tier + tr.instrument + tr.entry_date">
-                    <td>
+                    <td class="cell-nowrap">
                       <span :class="['tier-badge', tr.tier === 'M1' ? 'm1' : 'm2']">{{ tr.strategyLabel }}</span>
                     </td>
-                    <td><b>{{ INST_LABELS[tr.instrument] || tr.instrument }}</b> <span class="mono muted">{{ tr.contract }}</span></td>
-                    <td>
+                    <td class="cell-nowrap"><b>{{ INST_LABELS[tr.instrument] || tr.instrument }}</b> <span class="mono muted">{{ tr.contract }}</span></td>
+                    <td class="cell-nowrap">
                       <span :class="['act-pill sm', tr.side > 0 ? 'act-long' : 'act-short']">
                         {{ tr.side > 0 ? '做多 LONG' : '做空 SHORT' }}
                       </span>
                     </td>
-                    <td class="mono">{{ tr.entry_date }} @ {{ tr.entry_price ?? '—' }}</td>
-                    <td>{{ tr.trigger_date ?? '—' }} · {{ exitReasonLabel(tr.exit_reason, tr.instrument) }}</td>
-                    <td class="mono">{{ tr.exit_date }} @ {{ tr.exit_price ?? '—' }}</td>
-                    <td class="mono"><b :class="tr.net5 >= 0 ? 'red' : 'green'">{{ pct2Signed(tr.net5) }}</b></td>
+                    <td class="mono cell-nowrap">{{ tr.entry_date }} @ {{ tr.entry_price ?? '—' }}</td>
+                    <td class="cell-nowrap">{{ tr.trigger_date ?? '—' }} · {{ exitReasonLabel(tr.exit_reason, tr.instrument) }}</td>
+                    <td class="mono cell-nowrap">{{ tr.exit_date }} @ {{ tr.exit_price ?? '—' }}</td>
+                    <td class="mono cell-nowrap"><b :class="tr.net5 >= 0 ? 'red' : 'green'">{{ pct2Signed(tr.net5) }}</b></td>
                   </tr>
                 </tbody>
               </table>
@@ -1227,9 +1234,9 @@ function fmtBjt(iso: string | undefined): string {
               </thead>
               <tbody>
                 <tr v-for="row in pagedLedgerHistory" :key="row.signal_date + '-' + row.session">
-                  <td class="mono"><b>{{ row.signal_date }}</b></td>
-                  <td>{{ row.session === 'evening' ? '晚盘 20:05' : '早盘 08:45' }}</td>
-                  <td class="mono">{{ fmtBjt(row.sealed_at_bjt) }}</td>
+                  <td class="mono cell-nowrap"><b>{{ row.signal_date }}</b></td>
+                  <td class="cell-nowrap">{{ row.session === 'evening' ? '晚盘 20:05' : '早盘 08:45' }}</td>
+                  <td class="mono cell-nowrap">{{ fmtBjt(row.sealed_at_bjt) }}</td>
                   <td v-for="inst in ledgerListed" :key="row.signal_date + row.session + inst">
                     <template v-if="row.m1[inst] || row.m2[inst]">
                     <span :class="['mini-tag', actionMeta(row.m1[inst]?.action).cls]">
@@ -1459,6 +1466,10 @@ function fmtBjt(iso: string | undefined): string {
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { text-align: left; color: var(--tv-text-secondary); font-weight: 500; padding: 9px 10px; border-bottom: 1px solid var(--tv-border); background: var(--tv-bg-inset); white-space: nowrap; }
 td { padding: 10px; border-bottom: 1px solid var(--tv-border); vertical-align: middle; }
+.open-pos-table th, .open-pos-table td { white-space: nowrap; padding: 9px 12px; }
+.cell-nowrap { white-space: nowrap; }
+.prob-inline { display: block; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.prob-date { display: block; font-size: 11px; margin-top: 2px; white-space: nowrap; }
 
 .th-inst { display: flex; flex-direction: column; gap: 2px; white-space: nowrap; }
 .meter-cell { min-width: 190px; }

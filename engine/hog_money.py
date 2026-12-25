@@ -1206,7 +1206,7 @@ def load_from_csv(code: str, csv_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]
         for name in (f"{stem}.csv", f"{stem}.csv.gz"):
             p = csv_dir / name
             if p.exists():
-                return pd.read_csv(p)
+                return pd.read_csv(p, dtype={"contract": str}, low_memory=False)
         raise FileNotFoundError(f"{csv_dir}/{stem}.csv[.gz] 都不存在")
     low = code.lower()
     return one(f"{low}_price"), one(f"{low}_seat")

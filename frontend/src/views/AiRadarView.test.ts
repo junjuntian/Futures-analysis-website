@@ -407,8 +407,39 @@ describe('AiRadarView', () => {
     expect(w.text()).toContain('C1 参考 M1 0.96x')
     expect(w.text()).toContain('10 个交易日（次日 09:00 早盘开盘平）')
     expect(w.text()).toContain('先验 55.0% → 入场后验 63.0% → 当前 52.0%')
+    expect(w.get('[data-testid="open-pos-inst"]').text()).toBe('鸡蛋 JD')
+    expect(w.get('[data-testid="open-pos-prob"]').text()).toContain('先验 55.0% → 入场后验 63.0% → 当前 52.0%')
+    expect(w.get('[data-testid="open-pos-prob"]').text()).toContain('更新 2026-12-08')
     expect(w.text()).toContain('封存概率覆盖 1 / 2 笔')
     expect(w.text()).toContain('0.1369')
+    w.unmount()
+  })
+
+  it('在途表展示已发平仓信号等待次日开盘成交的 M2 持仓', async () => {
+    const m2 = 'V03-M2-CrowdRev-H5'
+    const payload = {
+      ...SAMPLE_RADAR,
+      open_positions: {
+        ...SAMPLE_RADAR.open_positions,
+        [m2]: [
+          {
+            instrument: 'LH', name: '生猪 LH', signal_date: '2026-12-17', session: 'evening',
+            side: 'LONG', locked_contract: 'LH2703', entry_ref_price: 8780, entry_open_price: 8780,
+            entry_date: '2026-12-18', latest_price_date: '2026-12-24', latest_close: 8615,
+            held_days: 5, unrealized_net5: -0.0193, pending_state: 'EXIT_SIGNALED_WAIT_NEXT_OPEN',
+            stop_pct: 0.0421, stop_close_price: 8410.36, horizon_trading_days: 5,
+            sealed_at_bjt: '2026-12-17T20:06:05+08:00',
+          },
+        ],
+      },
+    }
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload }) as Response))
+    const w = mountRadar()
+    await flushPromises()
+    const table = w.get('[data-testid="open-positions-table"]').text()
+    expect(table).toContain('LH2703')
+    expect(table).toContain('已发平仓信号·待次日开盘')
+    expect(w.get('[data-testid="m2-open-summary"]').text()).toContain('M2 做多 · 已发平仓信号')
     w.unmount()
   })
 

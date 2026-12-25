@@ -75,7 +75,13 @@ pub struct SpreadAnalyticsState {
     ///
     /// 口径与另外两个缓存一致:**版本一变就失效,版本没变就一直用**。
     pub seat_meta_cache: SeatMetaCache,
+    /// `seat_meta_cache` 的并发合并锁（singleflight），防止多小窗同时穿透打爆 DB。
+    pub seat_meta_inflight: SeatMetaInflight,
 }
+
+const REPORT_CACHE_MAX_ENTRIES: usize = 8;
+const NET_POSITION_CACHE_MAX_ENTRIES: usize = 160;
+const SEAT_META_CACHE_MAX_ENTRIES: usize = 512;
 
 /// 报告表缓存的类型拆名(clippy type-complexity):键=(工作区, 交易日),
 /// 值=(算这份时的数据版本, 已序列化响应)。版本见 `report_data_version`。
@@ -83,22 +89,123 @@ type ReportCache =
     Arc<tokio::sync::RwLock<HashMap<(Uuid, Date), (Option<OffsetDateTime>, serde_json::Value)>>>;
 
 /// 净持仓缓存:键=(工作区, 规范化查询串 instrument|members|contract|trade_date),
-/// 值=(算这份时的数据版本, 已序列化响应)。版本一变逐键失效;条目数由真实查询
-/// 组合决定(单人面板,量级几十),不设淘汰。
-type NetPositionCache =
-    Arc<tokio::sync::RwLock<HashMap<(Uuid, String), (Option<OffsetDateTime>, serde_json::Value)>>>;
+/// 值=(算这份时的数据版本, 写入时刻, 已序列化响应)。带上限淘汰，防止长期运行撑爆 Swap。
+type NetPositionCache = Arc<
+    tokio::sync::RwLock<
+        HashMap<(Uuid, String), (Option<OffsetDateTime>, Instant, serde_json::Value)>,
+    >,
+>;
 
 /// 席位元数据缓存:键=(工作区, "members|品种" 或 "contracts|品种|会员"),
-/// 值=(算这份时的数据版本, 结果列表)。条目数 = 品种数 × (1 + 会员数),量级几百。
-type SeatMetaCache =
-    Arc<tokio::sync::RwLock<HashMap<(Uuid, String), (Option<OffsetDateTime>, Vec<String>)>>>;
+/// 值=(算这份时的数据版本, 写入时刻, 结果列表)。带上限淘汰，防止长期运行膨胀。
+type SeatMetaCache = Arc<
+    tokio::sync::RwLock<HashMap<(Uuid, String), (Option<OffsetDateTime>, Instant, Vec<String>)>>,
+>;
+
+type SeatMetaInflight = Arc<tokio::sync::Mutex<HashMap<(Uuid, String), Arc<tokio::sync::Mutex<()>>>>>;
+
+fn insert_report_cache(
+    cache: &mut HashMap<(Uuid, Date), (Option<OffsetDateTime>, serde_json::Value)>,
+    key: (Uuid, Date),
+    version: Option<OffsetDateTime>,
+    value: serde_json::Value,
+) {
+    if !cache.contains_key(&key) {
+        while cache.len() >= REPORT_CACHE_MAX_ENTRIES {
+            if let Some(oldest_key) = cache.keys().min_by_key(|(_, d)| *d).copied() {
+                cache.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+    }
+    cache.insert(key, (version, value));
+}
+
+fn insert_bounded_timed_cache<V>(
+    cache: &mut HashMap<(Uuid, String), (Option<OffsetDateTime>, Instant, V)>,
+    key: (Uuid, String),
+    version: Option<OffsetDateTime>,
+    value: V,
+    max_entries: usize,
+) {
+    if !cache.contains_key(&key) && cache.len() >= max_entries {
+        if version.is_some() {
+            cache.retain(|_, (cached_ver, _, _)| *cached_ver == version);
+        }
+        while cache.len() >= max_entries {
+            if let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, (_, ts, _))| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                cache.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+    }
+    cache.insert(key, (version, Instant::now(), value));
+}
+
+async fn singleflight_seat_meta<F, Fut>(
+    cache: &SeatMetaCache,
+    inflight: &SeatMetaInflight,
+    key: (Uuid, String),
+    version: Option<OffsetDateTime>,
+    loader: F,
+) -> Result<Vec<String>, sqlx::Error>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<String>, sqlx::Error>>,
+{
+    if version.is_some()
+        && let Some((cached, _, value)) = cache.read().await.get(&key)
+        && *cached == version
+    {
+        return Ok(value.clone());
+    }
+    let key_lock = {
+        let mut map = inflight.lock().await;
+        map.entry(key.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    };
+    let _guard = key_lock.lock().await;
+    if version.is_some()
+        && let Some((cached, _, value)) = cache.read().await.get(&key)
+        && *cached == version
+    {
+        return Ok(value.clone());
+    }
+    let fresh = loader().await?;
+    {
+        let mut map = cache.write().await;
+        insert_bounded_timed_cache(
+            &mut map,
+            key.clone(),
+            version,
+            fresh.clone(),
+            SEAT_META_CACHE_MAX_ENTRIES,
+        );
+    }
+    drop(_guard);
+    let mut inflight_map = inflight.lock().await;
+    if inflight_map
+        .get(&key)
+        .is_some_and(|entry| Arc::ptr_eq(entry, &key_lock) && Arc::strong_count(entry) == 2)
+    {
+        inflight_map.remove(&key);
+    }
+    Ok(fresh)
+}
 
 /// 后台预热的巡检间隔。每次只做一条 `report_data_version` 轻查询,
 /// **版本没变就什么都不做**——所以间隔短不等于费 CPU。
 const REPORT_WARM_INTERVAL: Duration = Duration::from_secs(180);
 
-/// 带版本缓存的「全部会员」。见 `SeatMetaCache` 的说明:它喂的是下拉框,
-/// 与成本推算无关,但在生产上是逐合约小窗最慢的一条(2.2 秒)。
+/// 带版本缓存与并发合并（singleflight）的「全部会员」。见 `SeatMetaCache` 的说明:
+/// 它喂的是下拉框,与成本推算无关,但在生产上是逐合约小窗最慢的一条(2.2 秒)。
 async fn cached_seat_members(
     state: &Arc<SpreadAnalyticsState>,
     workspace: Uuid,
@@ -106,25 +213,21 @@ async fn cached_seat_members(
     version: Option<OffsetDateTime>,
 ) -> Result<Vec<String>, sqlx::Error> {
     let key = (workspace, format!("members|{instrument}"));
-    if version.is_some()
-        && let Some((cached, value)) = state.seat_meta_cache.read().await.get(&key)
-        && *cached == version
-    {
-        return Ok(value.clone());
-    }
-    let fresh =
-        database::spread_analytics::seat_members(&state.auth.pool, workspace, Some(instrument))
-            .await?;
-    state
-        .seat_meta_cache
-        .write()
-        .await
-        .insert(key, (version, fresh.clone()));
-    Ok(fresh)
+    let pool = state.auth.pool.clone();
+    let inst = instrument.to_string();
+    singleflight_seat_meta(
+        &state.seat_meta_cache,
+        &state.seat_meta_inflight,
+        key,
+        version,
+        move || async move {
+            database::spread_analytics::seat_members(&pool, workspace, Some(&inst)).await
+        },
+    )
+    .await
 }
 
-/// 带版本缓存的「某家持有过的合约」。同上,逐会员各一条 `select distinct contract`,
-/// 生产实测单条 1.5 秒,而小窗一次要问八九家 × 五个窗。
+/// 带版本缓存与并发合并（singleflight）的「某家持有过的合约」。
 async fn cached_seat_member_contracts(
     state: &Arc<SpreadAnalyticsState>,
     workspace: Uuid,
@@ -133,25 +236,19 @@ async fn cached_seat_member_contracts(
     version: Option<OffsetDateTime>,
 ) -> Result<Vec<String>, sqlx::Error> {
     let key = (workspace, format!("contracts|{instrument}|{member}"));
-    if version.is_some()
-        && let Some((cached, value)) = state.seat_meta_cache.read().await.get(&key)
-        && *cached == version
-    {
-        return Ok(value.clone());
-    }
-    let fresh = database::spread_analytics::seat_member_contracts(
-        &state.auth.pool,
-        workspace,
-        member,
-        instrument,
+    let pool = state.auth.pool.clone();
+    let mem = member.to_string();
+    let inst = instrument.to_string();
+    singleflight_seat_meta(
+        &state.seat_meta_cache,
+        &state.seat_meta_inflight,
+        key,
+        version,
+        move || async move {
+            database::spread_analytics::seat_member_contracts(&pool, workspace, &mem, &inst).await
+        },
     )
-    .await?;
-    state
-        .seat_meta_cache
-        .write()
-        .await
-        .insert(key, (version, fresh.clone()));
-    Ok(fresh)
+    .await
 }
 
 /// 报告表后台预热:让「打开就是算好的」成为常态。
@@ -1645,7 +1742,7 @@ pub async fn query_seat_net_position(
     };
     let started = Instant::now();
     if version.is_some()
-        && let Some((cached_version, value)) = state
+        && let Some((cached_version, _, value)) = state
             .net_position_cache
             .read()
             .await
@@ -1978,10 +2075,16 @@ pub async fn query_seat_net_position(
     // (与 report_cache 同一取舍)。序列化失败不该拖垮请求——直接原样返回。
     match serde_json::to_value(&response) {
         Ok(value) => {
-            state.net_position_cache.write().await.insert(
-                (context.workspace_id(), cache_key.clone()),
-                (version, value.clone()),
-            );
+            {
+                let mut cache = state.net_position_cache.write().await;
+                insert_bounded_timed_cache(
+                    &mut cache,
+                    (context.workspace_id(), cache_key.clone()),
+                    version,
+                    value.clone(),
+                    NET_POSITION_CACHE_MAX_ENTRIES,
+                );
+            }
             tracing::info!(
                 key = %cache_key,
                 elapsed_ms = %started.elapsed().as_millis(),
@@ -2254,7 +2357,7 @@ pub async fn query_seat_pnl_breakdown(
         None => None,
     };
     if version.is_some()
-        && let Some((cached_version, value)) = state
+        && let Some((cached_version, _, value)) = state
             .net_position_cache
             .read()
             .await
@@ -2401,10 +2504,16 @@ pub async fn query_seat_pnl_breakdown(
     };
     match serde_json::to_value(&response) {
         Ok(value) => {
-            state.net_position_cache.write().await.insert(
-                (context.workspace_id(), cache_key),
-                (version, value.clone()),
-            );
+            {
+                let mut cache = state.net_position_cache.write().await;
+                insert_bounded_timed_cache(
+                    &mut cache,
+                    (context.workspace_id(), cache_key),
+                    version,
+                    value.clone(),
+                    NET_POSITION_CACHE_MAX_ENTRIES,
+                );
+            }
             Ok(Json(ApiResponse::new(value, request_id)).into_response())
         }
         Err(_) => Ok(Json(ApiResponse::new(response, request_id)).into_response()),
@@ -2996,11 +3105,10 @@ async fn compute_overview_report(
     };
     let value =
         serde_json::to_value(&response).map_err(|_| SpreadApiError::Internal(request_id))?;
-    state
-        .report_cache
-        .write()
-        .await
-        .insert((workspace, trade_date), (version, value.clone()));
+    {
+        let mut cache = state.report_cache.write().await;
+        insert_report_cache(&mut cache, (workspace, trade_date), version, value.clone());
+    }
     Ok(value)
 }
 
@@ -4670,5 +4778,63 @@ mod tests {
     fn own_engine_refuses_a_pair_of_the_same_month() {
         // 同月两腿相减恒为零，那不是价差，是把一个错误的选择画成一条直线。
         assert!(own_engine_legs(&own_request(("jm", "09"), ("jm", "09"))).is_none());
+    }
+
+    #[test]
+    fn bounded_report_cache_evicts_oldest_trade_date() {
+        let ws = Uuid::nil();
+        let mut cache = HashMap::new();
+        let base = time::Date::from_calendar_date(2026, time::Month::December, 1).unwrap();
+        for offset in 0..=REPORT_CACHE_MAX_ENTRIES {
+            let d = base + time::Duration::days(offset as i64);
+            insert_report_cache(&mut cache, (ws, d), None, serde_json::json!(offset));
+        }
+        assert_eq!(cache.len(), REPORT_CACHE_MAX_ENTRIES);
+        assert!(!cache.contains_key(&(ws, base)));
+    }
+
+    #[test]
+    fn bounded_timed_cache_evicts_stale_version_then_oldest() {
+        let ws = Uuid::nil();
+        let v1 = Some(OffsetDateTime::from_unix_timestamp(100).unwrap());
+        let v2 = Some(OffsetDateTime::from_unix_timestamp(200).unwrap());
+        let mut cache = HashMap::new();
+        insert_bounded_timed_cache(&mut cache, (ws, "stale".to_string()), v1, 1, 2);
+        insert_bounded_timed_cache(&mut cache, (ws, "keep1".to_string()), v2, 2, 2);
+        insert_bounded_timed_cache(&mut cache, (ws, "new".to_string()), v2, 3, 2);
+        assert_eq!(cache.len(), 2);
+        assert!(!cache.contains_key(&(ws, "stale".to_string())));
+        assert!(cache.contains_key(&(ws, "keep1".to_string())));
+        assert!(cache.contains_key(&(ws, "new".to_string())));
+    }
+
+    #[tokio::test]
+    async fn singleflight_seat_meta_coalesces_concurrent_misses() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache: SeatMetaCache = Default::default();
+        let inflight: SeatMetaInflight = Default::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let key = (Uuid::nil(), "members|JM".to_string());
+        let ver = Some(OffsetDateTime::from_unix_timestamp(123).unwrap());
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let c = cache.clone();
+            let i = inflight.clone();
+            let k = key.clone();
+            let counter = calls.clone();
+            handles.push(tokio::spawn(async move {
+                singleflight_seat_meta(&c, &i, k, ver, move || async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    Ok(vec!["永安期货".to_string()])
+                })
+                .await
+                .unwrap()
+            }));
+        }
+        for h in handles {
+            assert_eq!(h.await.unwrap(), vec!["永安期货".to_string()]);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

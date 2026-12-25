@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -186,8 +187,16 @@ def seat_fields(record: dict) -> dict:
             if key in record}
 
 
-def enrich_open_positions(open_ledger: dict, scorer: dict | None = None) -> dict:
-    """为当前在途锁仓合并真实进场开盘价、最新收盘盯市浮盈及只看收盘价的精确止损触发价。"""
+def enrich_open_positions(
+    open_ledger: dict,
+    scorer: dict | None = None,
+    ledger_rows: list[dict] | None = None,
+) -> dict:
+    """为当前在途锁仓合并真实进场开盘价、最新收盘盯市浮盈及只看收盘价的精确止损触发价。
+
+    同时补全仅存在于 scorer.pending_positions 中的 `EXIT_SIGNALED_WAIT_NEXT_OPEN` 待平仓单,
+    避免刚发出平仓信号但尚未到次日开盘成交的持仓在页面上短暂消失。
+    """
     mtm_by_strat: dict[str, dict[tuple[str, str], dict]] = {}
     for strat_key, s_obj in ((scorer or {}).get("strategies") or {}).items():
         by_key = {}
@@ -198,9 +207,18 @@ def enrich_open_positions(open_ledger: dict, scorer: dict | None = None) -> dict
                 by_key[(sig_d, inst)] = p_item
         mtm_by_strat[strat_key] = by_key
 
+    sealed_lookup: dict[tuple[str, str], str] = {}
+    for row in (ledger_rows or []):
+        d = str(row.get("signal_date") or "")
+        sess = str(row.get("session") or "")
+        if d and sess and row.get("sealed_at_bjt"):
+            sealed_lookup[(d, sess)] = str(row["sealed_at_bjt"])
+
     out: dict[str, list[dict]] = {}
+    seen_by_strat: dict[str, set[tuple[str, str]]] = {}
     for strat, by_inst in (open_ledger or {}).items():
         items = []
+        seen: set[tuple[str, str]] = set()
         mtm_map = mtm_by_strat.get(strat, {})
         if isinstance(by_inst, dict):
             for inst in INSTRUMENTS:
@@ -244,8 +262,71 @@ def enrich_open_positions(open_ledger: dict, scorer: dict | None = None) -> dict
                     **({"bayes_probability":pos["bayes_probability"]} if "bayes_probability" in pos else {}),
                 }
                 items.append(item_out)
+                if sig_d:
+                    seen.add((sig_d, inst))
         out[strat] = items
+        seen_by_strat[strat] = seen
+
+    inst_order = {code: idx for idx, code in enumerate(INSTRUMENTS)}
+    for strat_key, mtm_map in mtm_by_strat.items():
+        if not mtm_map:
+            continue
+        items = out.setdefault(strat_key, [])
+        seen = seen_by_strat.setdefault(strat_key, set())
+        added = False
+        for (sig_d, inst), p_item in mtm_map.items():
+            if (sig_d, inst) in seen:
+                continue
+            state_str = str(p_item.get("pending_state") or "")
+            if state_str != "EXIT_SIGNALED_WAIT_NEXT_OPEN":
+                continue
+            side = int(p_item.get("side", 0))
+            entry_open = float(p_item.get("entry_price") or 0.0)
+            stop_pct = min(float(p_item.get("stop_pct") or 0.05), 0.05)
+            stop_close_px = None
+            if entry_open > 0 and side != 0:
+                stop_close_px = round(
+                    entry_open * (1.0 - stop_pct) if side > 0 else entry_open * (1.0 + stop_pct),
+                    2,
+                )
+            sess = str(p_item.get("session") or "")
+            items.append({
+                "instrument": inst,
+                "name": INST_NAMES.get(inst, inst),
+                "signal_date": sig_d,
+                "session": sess,
+                "side": "LONG" if side > 0 else "SHORT",
+                "locked_contract": p_item.get("contract"),
+                "entry_ref_price": entry_open if entry_open > 0 else 0.0,
+                "entry_open_price": entry_open if entry_open > 0 else None,
+                "entry_date": p_item.get("entry_date"),
+                "latest_price_date": p_item.get("latest_price_date"),
+                "latest_close": p_item.get("latest_close"),
+                "held_days": p_item.get("held_days"),
+                "unrealized_net5": p_item.get("unrealized_net5"),
+                "pending_state": state_str,
+                "stop_pct": stop_pct,
+                "stop_close_price": stop_close_px,
+                "horizon_trading_days": p_item.get("horizon"),
+                "sealed_at_bjt": sealed_lookup.get((sig_d, sess), ""),
+            })
+            seen.add((sig_d, inst))
+            added = True
+        if added:
+            items.sort(key=lambda x: inst_order.get(x["instrument"], 999))
     return out
+
+
+def compact_forward_score(scorer: dict | None) -> dict | None:
+    """剔除与 `trades` 重复的 `trades_sample` 数组以减小静态 JSON 体积。"""
+    if not isinstance(scorer, dict):
+        return scorer
+    strategies = scorer.get("strategies")
+    if isinstance(strategies, dict):
+        for s_obj in strategies.values():
+            if isinstance(s_obj, dict) and "trades" in s_obj and "trades_sample" in s_obj:
+                s_obj.pop("trades_sample", None)
+    return scorer
 
 
 def summarize_ledger_row(row: dict) -> dict:
@@ -306,7 +387,7 @@ def build_payload(v03_root: Path, rehearsal_root: Path | None = None) -> dict:
         "updated_at_bjt": sig.get("sealed_at_bjt") if use_sig_status else raw_status.get("updated_at_bjt", sig.get("sealed_at_bjt")),
     }
 
-    scorer = run_forward_scorer_readonly(v03_root,rehearsal_root)
+    scorer = compact_forward_score(run_forward_scorer_readonly(v03_root,rehearsal_root))
 
     return {
         "schema": "v03_website_radar_v1",
@@ -327,7 +408,7 @@ def build_payload(v03_root: Path, rehearsal_root: Path | None = None) -> dict:
             **({"rehearsal":True,"replay_effective_at_bjt":sig.get("replay_effective_at_bjt")} if rehearsal_root else {}),
             "labeled_items": sig.get("labeled_items", []),
         },
-        "open_positions": enrich_open_positions(open_raw, scorer),
+        "open_positions": enrich_open_positions(open_raw, scorer, ledger_rows),
         "forward_score": scorer,
         "ledger_history": [summarize_ledger_row(r) for r in reversed(ledger_rows[-120:])],
         "ledger_total_entries": len(ledger_rows),
@@ -352,7 +433,7 @@ def push_over_ssh(payload_bytes: bytes, ssh_key: str, target: str) -> None:
 
 def stage_to_host(local_file: Path, host_alias: str, remote_path: str = "/var/tmp/v03_ai_radar.json") -> None:
     """通过本机既有免密 SSH Host 别名（如 SSP）原子上传中转文件，供 qh 定时拉取。"""
-    tmp_remote = f"{remote_path}.tmp"
+    tmp_remote = f"{remote_path}.tmp.{os.getpid()}"
     r1 = subprocess.run(
         ["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", str(local_file), f"{host_alias}:{tmp_remote}"],
         capture_output=True,
@@ -391,12 +472,12 @@ def main() -> None:
                 args.stage_host or args.push_ssh_key):
             ap.error("Rehearsal requires --out and a futures-ai/runs directory; external sync is disabled")
     payload = build_payload(v03_root,rehearsal)
-    encoded = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    encoded = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
 
     import tempfile
     out_path = Path(args.out) if args.out else Path(tempfile.gettempdir()) / "v03_ai_radar.json"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
+    tmp_path = out_path.with_name(f"{out_path.name}.tmp.{os.getpid()}")
     tmp_path.write_bytes(encoded)
     tmp_path.replace(out_path)
 
