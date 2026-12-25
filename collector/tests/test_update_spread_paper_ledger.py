@@ -80,10 +80,30 @@ def test_t_plus_1_entry_and_midline_take_profit():
     d3 = dt.date(2026, 12, 3)
     d4 = dt.date(2026, 12, 4)
     mon = {
-        d1: [make_row(mod, d1, "SC", "SC2703", "SC", "SC2704", -10, -20, 20, 0.25, 0.08, lo20=0.0, cross_lo=1)],
-        d2: [make_row(mod, d2, "SC", "SC2703", "SC", "SC2704", -8, -20, 20, 0.30, 0.25, lo20=0.0, cross_lo=0)],
-        d3: [make_row(mod, d3, "SC", "SC2703", "SC", "SC2704", 2, -20, 20, 0.55, 0.30, lo20=0.0, cross_lo=0)],
-        d4: [make_row(mod, d4, "SC", "SC2703", "SC", "SC2704", 4, -20, 20, 0.60, 0.55, lo20=0.0, cross_lo=0)],
+        d1: [
+            make_row(
+                mod, d1, "SC", "SC2703", "SC", "SC2704",
+                -10, -20, 20, 0.25, 0.08, lo20=0.0, cross_lo=1,
+            )
+        ],
+        d2: [
+            make_row(
+                mod, d2, "SC", "SC2703", "SC", "SC2704",
+                -8, -20, 20, 0.30, 0.25, lo20=0.0, cross_lo=0,
+            )
+        ],
+        d3: [
+            make_row(
+                mod, d3, "SC", "SC2703", "SC", "SC2704",
+                2, -20, 20, 0.55, 0.30, lo20=0.0, cross_lo=0,
+            )
+        ],
+        d4: [
+            make_row(
+                mod, d4, "SC", "SC2703", "SC", "SC2704",
+                4, -20, 20, 0.60, 0.55, lo20=0.0, cross_lo=0,
+            )
+        ],
     }
     prices = {
         (d2, "SC2703"): 500.0,
@@ -115,7 +135,12 @@ def test_s1_stop_loss_triggers_next_day_exit():
     d4 = dt.date(2026, 12, 4)
     # 极端位 -20，MAE=20 => S1 缓冲止损 = -30
     mon = {
-        d1: [make_row(mod, d1, "SC", "SC2703", "SC", "SC2704", -10, -20, 20, 0.25, 0.08, lo20=0.0, cross_lo=1, mae_lo=20.0)],
+        d1: [
+            make_row(
+                mod, d1, "SC", "SC2703", "SC", "SC2704",
+                -10, -20, 20, 0.25, 0.08, lo20=0.0, cross_lo=1, mae_lo=20.0,
+            )
+        ],
         d2: [make_row(mod, d2, "SC", "SC2703", "SC", "SC2704", -12, -20, 20, 0.20, 0.25)],
         d3: [make_row(mod, d3, "SC", "SC2703", "SC", "SC2704", -32, -32, 20, 0.0, 0.20)],
         d4: [make_row(mod, d4, "SC", "SC2703", "SC", "SC2704", -35, -35, 20, 0.0, 0.0)],
@@ -142,12 +167,24 @@ def test_guarded_filters_reject_pool_neg_non_rollable_and_dedups_same_curve():
     mon = {
         d1: [
             # REJECT 池 JM -> 仅进 S_RAW_ALL
-            make_row(mod, d1, "JM", "JM2705", "JM", "JM2709", 50, 0, 100, 0.75, 0.92, hi20=1.0, cross_hi=1),
+            make_row(
+                mod, d1, "JM", "JM2705", "JM", "JM2709",
+                50, 0, 100, 0.75, 0.92, hi20=1.0, cross_hi=1,
+            ),
             # 不可滚仓生鲜负价差正套 LH -> 仅进 S_RAW_ALL
-            make_row(mod, d1, "LH", "LH2703", "LH", "LH2707", -1200, -1500, -500, 0.30, 0.05, lo20=0.0, cross_lo=1),
+            make_row(
+                mod, d1, "LH", "LH2703", "LH", "LH2707",
+                -1200, -1500, -500, 0.30, 0.05, lo20=0.0, cross_lo=1,
+            ),
             # SC 同向两组 -> S_GUARDED 仅选交割更远的 SC2705-SC2706
-            make_row(mod, d1, "SC", "SC2703", "SC", "SC2704", -5, -10, 10, 0.25, 0.05, lo20=0.0, cross_lo=1),
-            make_row(mod, d1, "SC", "SC2705", "SC", "SC2706", -5, -10, 10, 0.25, 0.05, lo20=0.0, cross_lo=1),
+            make_row(
+                mod, d1, "SC", "SC2703", "SC", "SC2704",
+                -5, -10, 10, 0.25, 0.05, lo20=0.0, cross_lo=1,
+            ),
+            make_row(
+                mod, d1, "SC", "SC2705", "SC", "SC2706",
+                -5, -10, 10, 0.25, 0.05, lo20=0.0, cross_lo=1,
+            ),
         ]
     }
     guarded = mod.simulate_book("ws", "S_GUARDED", mon, {}, d1)
@@ -163,13 +200,34 @@ def test_guarded_enforces_6pct_risk_cap():
     d1 = dt.date(2026, 12, 1)
     # 7 组独立允许的信号（FG-SA + 6 组不同品种/方向）检查并发 6% 上限
     rows = [
-        make_row(mod, d1, "SC", "SC2703", "SC", "SC2704", -5, -10, 10, 0.25, 0.05, lo20=0.0, cross_lo=1),
-        make_row(mod, d1, "SC", "SC2705", "SC", "SC2706", 5, -10, 10, 0.75, 0.95, hi20=1.0, cross_hi=1),
-        make_row(mod, d1, "I", "I2705", "I", "I2709", -5, -10, 10, 0.25, 0.05, lo20=0.0, cross_lo=1),
-        make_row(mod, d1, "I", "I2705", "I", "I2710", 5, -10, 10, 0.75, 0.95, hi20=1.0, cross_hi=1),
-        make_row(mod, d1, "LH", "LH2703", "LH", "LH2705", 50, -100, 100, 0.75, 0.95, hi20=1.0, cross_hi=1),
-        make_row(mod, d1, "JD", "JD2703", "JD", "JD2705", 50, -100, 100, 0.75, 0.98, hi20=1.0, cross_hi=1),
-        make_row(mod, d1, "FG", "FG2705", "SA", "SA2705", 50, -100, 100, 0.75, 0.95, hi20=1.0, cross_hi=1, is_cross=True),
+        make_row(
+            mod, d1, "SC", "SC2703", "SC", "SC2704",
+            -5, -10, 10, 0.25, 0.05, lo20=0.0, cross_lo=1,
+        ),
+        make_row(
+            mod, d1, "SC", "SC2705", "SC", "SC2706",
+            5, -10, 10, 0.75, 0.95, hi20=1.0, cross_hi=1,
+        ),
+        make_row(
+            mod, d1, "I", "I2705", "I", "I2709",
+            -5, -10, 10, 0.25, 0.05, lo20=0.0, cross_lo=1,
+        ),
+        make_row(
+            mod, d1, "I", "I2705", "I", "I2710",
+            5, -10, 10, 0.75, 0.95, hi20=1.0, cross_hi=1,
+        ),
+        make_row(
+            mod, d1, "LH", "LH2703", "LH", "LH2705",
+            50, -100, 100, 0.75, 0.95, hi20=1.0, cross_hi=1,
+        ),
+        make_row(
+            mod, d1, "JD", "JD2703", "JD", "JD2705",
+            50, -100, 100, 0.75, 0.98, hi20=1.0, cross_hi=1,
+        ),
+        make_row(
+            mod, d1, "FG", "FG2705", "SA", "SA2705",
+            50, -100, 100, 0.75, 0.95, hi20=1.0, cross_hi=1, is_cross=True,
+        ),
     ]
     trades = mod.simulate_book("ws", "S_GUARDED", {d1: rows}, {}, d1)
     pending = [t for t in trades if t.status == "PENDING_ENTRY"]
@@ -187,7 +245,12 @@ def test_redline_15d_forces_exit():
     d_red = dt.date(2027, 1, 11)
     d_exit = dt.date(2027, 1, 12)
     mon = {
-        d1: [make_row(mod, d1, "SC", "SC2702", "SC", "SC2703", -5, -20, 20, 0.25, 0.05, lo20=0.0, cross_lo=1)],
+        d1: [
+            make_row(
+                mod, d1, "SC", "SC2702", "SC", "SC2703",
+                -5, -20, 20, 0.25, 0.05, lo20=0.0, cross_lo=1,
+            )
+        ],
         d2: [make_row(mod, d2, "SC", "SC2702", "SC", "SC2703", -5, -20, 20, 0.25, 0.25)],
         d_red: [make_row(mod, d_red, "SC", "SC2702", "SC", "SC2703", -4, -20, 20, 0.30, 0.25)],
         d_exit: [make_row(mod, d_exit, "SC", "SC2702", "SC", "SC2703", -3, -20, 20, 0.32, 0.30)],
